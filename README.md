@@ -1,41 +1,175 @@
-# React + TypeScript + Vite
+# Honey Chain
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Honey Chain is a smart beekeeping and honey supply-chain traceability platform. It combines hive telemetry, harvest management, honey batch traceability, QR verification, and optional blockchain anchoring.
 
-Currently, two official plugins are available:
+This repository is a monorepo containing:
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Frontend** (`.`): React + TypeScript + Vite dashboard and consumer verification UI
+- **Backend** (`honeychain-server/`): Spring Boot 3 / Java 21 REST API
+- **Database** (`database/`): PostgreSQL/Supabase migrations and seed data
+- **Harvest simulation** (`harvest-simulation-web/`): standalone local-only teaching simulation
+- **Docs** (`diagram and doc/`): architecture and provisioning documentation
 
-## React Compiler
+## Tech stack
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Layer | Technology |
+|---|---|
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS, Recharts, Supabase JS |
+| Backend | Java 21, Spring Boot 3.3, Spring Security (JWT/OAuth2 resource server), JDBC |
+| Database | PostgreSQL (Supabase) |
+| IoT | ESP32 / ESP32-CAM JSON over HTTPS |
+| Blockchain | Solidity on Polygon Amoy (optional verification layer) |
+| Container | Docker, Docker Compose, nginx |
+| CI/CD | GitHub Actions, GHCR |
 
-## Expanding the Oxlint configuration
+## Repository structure
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```text
+.
+├── src/                      # React frontend source
+├── honeychain-server/        # Spring Boot backend
+├── database/                 # SQL migrations and seed data
+├── harvest-simulation-web/   # Standalone local simulation
+├── diagram and doc/          # Architecture diagrams and docs
+├── .github/workflows/        # CI/CD pipeline
+├── docker-compose.yml        # Container orchestration
+├── Dockerfile                # Frontend container build
+├── nginx.conf                # Frontend nginx config
+├── DEPLOYMENT.md             # Deployment guide
+└── .env.production.example   # Production env template
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Prerequisites
+
+- Node.js 22+
+- Java 21
+- Maven 3.9+
+- Docker + Docker Compose (for containerized deployment)
+- A Supabase project (URL, anon key, DB password)
+
+## Environment configuration
+
+### Frontend (`.env`)
+
+```bash
+cp .env.example .env
+```
+
+```env
+VITE_API_BASE_URL=http://localhost:8080
+VITE_SUPABASE_URL=https://<project-ref>.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=<publishable-anon-key>
+```
+
+### Backend (`honeychain-server/.env`)
+
+```bash
+cd honeychain-server
+cp .env.example .env
+```
+
+```env
+DB_URL=jdbc:postgresql://aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require
+DB_USER=postgres.<project-ref>
+DB_PASSWORD=<database-password>
+SUPABASE_URL=https://<project-ref>.supabase.co
+CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+```
+
+Never commit `.env` files. Only `.env.example` and `.env.production.example` are tracked.
+
+## Run locally
+
+### Backend
+
+```bash
+cd honeychain-server
+./run-local.ps1   # Windows
+# or
+mvn spring-boot:run
+```
+
+Backend runs on `http://localhost:8080`.
+
+### Frontend
+
+```bash
+npm install
+npm run dev
+```
+
+Frontend runs on `http://localhost:5173`.
+
+## Tests
+
+### Backend
+
+```bash
+cd honeychain-server
+mvn test
+```
+
+Database smoke tests require Supabase credentials in environment variables.
+
+### Frontend
+
+```bash
+npm run lint
+npm run build
+```
+
+## Database
+
+SQL migrations live in `database/`. Apply them through the Supabase SQL Editor or Supabase CLI in order. See `honeychain-server/README.md` for migration details and RLS guidance.
+
+## Docker deployment
+
+```bash
+cp .env.production.example .env
+# Fill in real Supabase values
+docker compose up -d --build
+```
+
+- Frontend: `http://localhost:3000` (or `FRONTEND_PORT`)
+- Backend: `http://localhost:8080` (or `BACKEND_PORT`)
+
+The frontend nginx container proxies `/api/*` to the backend, so `VITE_API_BASE_URL` can be left empty for same-origin requests.
+
+## CI/CD
+
+GitHub Actions workflow: `.github/workflows/ci.yml`
+
+- `backend`: Maven tests (excluding DB smoke test) + JAR packaging
+- `backend-integration`: Supabase smoke tests when secrets are configured
+- `frontend`: install, lint, type-check, build
+- `docker`: on push to `main`/`master`, builds and pushes images to GHCR
+
+Required GitHub Secrets:
+
+- `DB_URL`, `DB_USER`, `DB_PASSWORD`, `SUPABASE_URL`
+- `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`
 
 ## Harvest goal simulation
 
 The interactive teaching simulation is deliberately **not** part of this React app. It lives in
-`../harvest-simulation-web`, runs on port `5174`, and is labelled local-only. This dashboard shows
-only live harvest-goal data or an explicit empty state; illustrative figures are not shown as hive data.
-Rows seeded with `[SAMPLE-DATA]` stay visible in management lists with a sample badge, but they are
-excluded from dashboard KPIs and the live harvest-goal card. The goal editor is available from the
-empty state, and harvesting stays disabled until live smoothed weight reaches 95% of the target.
+`harvest-simulation-web/`, runs on port `5174`, and is labelled local-only:
+
+```bash
+cd harvest-simulation-web
+npm install
+npm start
+```
+
+This dashboard shows only live harvest-goal data or an explicit empty state; illustrative figures are not shown as hive data. Rows seeded with `[SAMPLE-DATA]` stay visible in management lists with a sample badge, but they are excluded from dashboard KPIs and the live harvest-goal card. The goal editor is available from the empty state, and harvesting stays disabled until live smoothed weight reaches 95% of the target.
+
+## Production notes
+
+- Rotate the database password that was previously committed in `application.yml`.
+- Enable RLS on all public tables.
+- Set `CORS_ALLOWED_ORIGINS` to your public frontend origin if calling the backend directly.
+- The blockchain outbox worker is not included; implement it separately if needed.
+- Use a reverse proxy (nginx/traefik) with TLS in front of the containers.
+
+## License
+
+This project is provided for development and educational use. Add a license file if you intend to distribute it.
