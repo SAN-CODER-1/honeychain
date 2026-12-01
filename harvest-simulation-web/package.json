@@ -1,0 +1,12 @@
+{
+  "name": "honeychain-harvest-simulation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone local-only harvest goal simulation for Honey Chain",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "test": "node --test"
+  }
+}

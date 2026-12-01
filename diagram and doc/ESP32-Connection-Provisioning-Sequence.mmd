@@ -1,0 +1,43 @@
+%% Honey Chain — ESP32 connection and one-time provisioning sequence.
+%% Device-facing secrets travel only over HTTPS to the device itself; the farmer UI
+%% never sees activation codes, setup tokens, token hashes, session IDs, or endpoints.
+sequenceDiagram
+    autonumber
+    actor F as Farmer (React dashboard)
+    participant P as ESP32 (captive portal)
+    participant B as Spring Boot REST API
+    participant D as PostgreSQL / Supabase
+    participant I as Ingest endpoint
+
+    Note over P,D: Factory trust anchor: device_uid + one-time activation secret.<br/>Only the SHA-256 hash of the secret is stored.
+
+    P->>P: Start AP/hotspot; farmer joins the sensor network
+    F->>P: Submit home Wi-Fi credentials locally (never sent to backend)
+    P->>B: POST /api/device-provisioning/bootstrap<br/>(device_uid, activation_secret)
+    B->>D: Verify factory registry hash; reject reused/retired identities
+    B->>D: Insert claim session with hashed 6-digit code + hashed setup token
+    B-->>P: 201 {activation_code, setup_token, expires_at} (10 min)
+    P->>F: Display activation code on sensor screen
+
+    loop Device status poll (X-Device-Setup-Token)
+        P->>B: GET /api/device-provisioning/status?device_uid=...
+        B-->>P: discovered / waiting — no credentials returned
+    end
+
+    F->>B: GET /api/device-provisioning/discovered (JWT)
+    B-->>F: "New sensor discovered" — Sensor HC-002, Ready
+    F->>B: POST /api/device-provisioning/claim (JWT)<br/>(display_label, activation_code, hive_id)
+    B->>D: Verify code hash + attempt limit; verify hive owner = JWT subject
+    B->>D: Create exactly one device: provisioning_status = assigned
+    B-->>F: Connected — waiting for the first reading
+
+    P->>B: GET /status with X-Device-Setup-Token
+    B->>D: Generate device token; persist only SHA-256 hash
+    B->>D: Clear setup_token_hash (single-use) and mark provisioned
+    B-->>P: device_token delivered once — store securely on device
+
+    P->>I: POST /api/ingest/reading (X-Device-Token)
+    I->>D: Authenticate hash; insert reading (idempotent); touch last_seen_at
+    I->>D: Activate device + session on first accepted reading
+    I-->>P: 2xx
+    F->>B: Dashboard: Online · Last reading: Just now

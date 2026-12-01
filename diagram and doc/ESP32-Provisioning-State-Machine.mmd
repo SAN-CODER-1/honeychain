@@ -1,0 +1,28 @@
+%% Honey Chain — device provisioning lifecycle.
+%% device_factory_registry, device_claim_sessions and devices.provisioning_status
+%% are advanced together by the backend service. Existing devices default to 'active'.
+stateDiagram-v2
+    [*] --> factory_new: Factory registry seeded (secret hash only)
+
+    factory_new --> discovered: Valid one-time bootstrap<br/>(10 min activation window)
+    discovered --> assigned: Farmer claim with correct code<br/>+ ownership-verified hive
+    assigned --> provisioned: Device polls once with setup token<br/>and receives device token
+    provisioned --> active: First authenticated reading ingested
+
+    discovered --> expired: 10 minute discovery TTL
+    discovered --> failed: 5 incorrect activation codes
+    assigned --> revoked: Farmer revokes sensor
+    provisioned --> revoked: Farmer revokes sensor
+    active --> revoked: Farmer revokes sensor
+
+    active --> active: Rotation requested → next secure poll<br/>exchanges token and stores new hash
+
+    expired --> factory_new: Operator re-authorises device<br/>(new one-time secret)
+    failed --> factory_new: Operator re-authorises device
+    revoked --> [*]
+
+    note right of active
+        devices.status also becomes 'active';
+        dashboard shows Online and
+        last reading timestamp.
+    end note

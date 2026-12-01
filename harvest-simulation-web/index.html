@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Standalone local-only Honey Chain harvest goal simulation." />
+    <title>Honey Chain — Harvest Goal Simulation</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-header">
+        <div class="badges">
+          <span class="badge badge-sample">Interactive frontend simulation</span>
+          <span class="badge badge-warning">Local only — no database writes</span>
+        </div>
+        <h1>Harvest Goal Simulation</h1>
+        <p class="lede">
+          Use the laptop panel as a virtual ESP32 load cell and the phone panel as the farmer dashboard.
+          This standalone page does not call the REST API, write to Supabase, create harvest sessions,
+          or create real batches.
+        </p>
+      </header>
+
+      <section class="grid">
+        <article class="card">
+          <div class="card-header">
+            <h2>Virtual ESP32 sensor</h2>
+            <span class="icon" aria-hidden="true">▣</span>
+          </div>
+          <p class="muted">Simulated load-cell value. The real ESP32 sends JSON telemetry every ~3 seconds.</p>
+
+          <div class="reading-box">
+            <div class="reading-label"><span aria-hidden="true">↗</span> Latest weight</div>
+            <div class="reading-value" id="latestWeight">34.6 kg</div>
+            <div class="muted small" id="baselineLabel">Baseline 25 kg · Target 10 kg</div>
+          </div>
+
+          <div class="sensor-controls">
+            <label class="field" for="weightInput">
+              Set simulated weight (kg)
+              <input
+                id="weightInput"
+                type="number"
+                min="0"
+                step="0.1"
+                value="34.6"
+                aria-label="Simulated hive weight in kilograms"
+              />
+            </label>
+            <div class="button-row">
+              <button class="button button-primary" id="applyReading" type="button">Apply reading</button>
+              <button class="button button-secondary" id="toggleStream" type="button">Stream every 3s</button>
+            </div>
+          </div>
+
+          <p class="footnote">
+            Smoothing in the real system uses the latest 10-minute aggregate windows (raw-reading fallback).
+          </p>
+        </article>
+
+        <article class="card card-phone">
+          <div class="card-header">
+            <h2>Farmer dashboard preview</h2>
+            <span class="icon" aria-hidden="true">▤</span>
+          </div>
+
+          <p class="origin">APIARY 01 / HIVE 01</p>
+
+          <div class="metrics">
+            <div class="metric metric-honey">
+              <div class="metric-label">Net increase*</div>
+              <div class="metric-value" id="increaseValue">9.6 kg</div>
+            </div>
+            <div class="metric metric-sage">
+              <div class="metric-label">Target</div>
+              <div class="metric-value" id="targetValue">10 kg</div>
+            </div>
+            <div class="metric metric-sky">
+              <div class="metric-label">Progress</div>
+              <div class="metric-value" id="progressValue">96%</div>
+            </div>
+          </div>
+
+          <div
+            class="progress-track"
+            id="progressTrack"
+            role="progressbar"
+            aria-label="Simulated harvest goal progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="96"
+          >
+            <div class="progress-fill" id="progressBar"></div>
+          </div>
+
+          <div class="state-box" id="stateMessage" aria-live="polite">
+            Prepare for harvesting — 95% threshold reached.
+          </div>
+
+          <div class="button-row">
+            <button class="button button-primary" id="startSession" type="button">Start harvest session</button>
+            <button class="button button-secondary" id="editGoal" type="button">Edit harvest goal</button>
+          </div>
+          <p class="notice" id="sessionNotice" aria-live="polite"></p>
+
+          <div class="goal-editor" id="goalEditor" hidden>
+            <label class="field" for="goalTargetInput">
+              Target (kg)
+              <input id="goalTargetInput" type="number" min="0.1" step="0.1" value="10" />
+            </label>
+            <label class="field" for="goalBaselineInput">
+              Baseline (kg)
+              <input id="goalBaselineInput" type="number" min="0" step="0.1" value="25" />
+            </label>
+            <div class="button-row">
+              <button class="button button-primary" id="saveGoal" type="button">Save goal</button>
+              <button class="button button-ghost" id="cancelGoal" type="button">Cancel</button>
+            </div>
+          </div>
+
+          <p class="footnote" id="estimateFootnote">
+            *Estimate = latest simulated weight (34.6 kg in the example) − baseline (25 kg) = 9.6 kg;
+            9.6 / 10 × 100 = 96%. A real beekeeper must confirm the actual collected quantity.
+          </p>
+        </article>
+      </section>
+
+      <section class="dashboard-preview" aria-label="Illustrative dashboard preview">
+        <div>
+          <p class="origin">Dashboard preview</p>
+          <p class="dashboard-message" id="dashboardMessage">Harvest preparation recommended</p>
+          <p class="notice" id="dashboardNotice" aria-live="polite"></p>
+        </div>
+        <div class="button-row">
+          <button class="button button-primary" id="startDashboard" type="button">Start harvest</button>
+          <button class="button button-secondary" id="editDashboard" type="button">Edit harvest goal</button>
+        </div>
+      </section>
+
+      <footer class="disclaimer">
+        <strong>Interactive frontend simulation. It does not write to your database or create real batches.</strong>
+        <span>
+          This is a separate web app, not part of the Honey Chain dashboard. The live workflow remains in the
+          signed-in application.
+        </span>
+      </footer>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

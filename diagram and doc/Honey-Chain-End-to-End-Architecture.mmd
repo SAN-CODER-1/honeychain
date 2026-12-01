@@ -1,0 +1,48 @@
+%% Honey Chain — current end-to-end architecture.
+%% Dashed lines are optional/not-yet-implemented layers. Do not read them as live features.
+flowchart LR
+    subgraph Field["Field / IoT"]
+        ESP["ESP32 + sensors<br/>DHT11, HX711, reed switch"]
+        CAM["ESP32-CAM<br/>(image reference only)"]
+    end
+
+    subgraph Edge["Secure provisioning & ingestion"]
+        CP["Captive portal<br/>Wi-Fi setup (local to device)"]
+        AUTH["Device-facing API<br/>bootstrap / status / exchange<br/>X-Device-Token"]
+    end
+
+    subgraph App["Spring Boot 21 REST API"]
+        API["Ownership-scoped application API<br/>/api/hives, /api/harvests, /api/batches,<br/>/api/devices, /api/public/verify"]
+        PROV["DeviceProvisioningService<br/>factory trust, claim, token, activation"]
+    end
+
+    DATA[("PostgreSQL / Supabase<br/>telemetry, batches, factory registry,<br/>claim sessions, credential hashes")]
+
+    subgraph Web["React dashboard"]
+        DASH["Beekeeper views<br/>Available Devices, hives, harvests, batches"]
+        PUB["Consumer verification page"]
+    end
+
+    QR["QR → stable public verify URL"]
+    OUT["Blockchain outbox / worker"]
+    CHAIN["Polygon Amoy contract"]
+    AI["AI observations<br/>(advisory only)"]
+
+    ESP -->|HTTPS JSON| AUTH
+    CAM -->|HTTPS JSON| AUTH
+    CP --> AUTH
+    AUTH --> PROV
+    PROV --> DATA
+    API --> DATA
+    API -->|X-Device-Token| AUTH
+    DASH -->|HTTPS REST + Supabase JWT| API
+    DASH -->|claim only; no secrets displayed| PROV
+    API --> QR
+    QR --> PUB
+    PUB --> API
+    DATA --> AI
+    API -.->|not implemented| OUT
+    OUT -.->|not anchored| CHAIN
+
+    classDef planned stroke-dasharray: 5 5;
+    class OUT,CHAIN planned;

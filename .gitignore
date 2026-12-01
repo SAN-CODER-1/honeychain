@@ -28,3 +28,34 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Merged from root
+# Environment / secrets
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Build outputs
+honeychain/dist/
+honeychain/node_modules/
+honeychain-server/target/
+harvest-simulation-web/node_modules/
+
+# OS / IDE
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Agent scratch / local tooling
+.agents/
+__pycache__/
+*.py
+*.txt
+mc*.txt
+mvn_*.txt
+frontend_build*.txt
+hs_test*.txt
+mt*.txt

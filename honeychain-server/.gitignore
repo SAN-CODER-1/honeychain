@@ -1,0 +1,12 @@
+# Build output
+target/
+
+# Local environment / secrets
+.env
+*.env.local
+
+# IDE
+.idea/
+
+# Logs
+*.log
