@@ -3,7 +3,7 @@ version: "3.9"
 services:
   backend:
     build:
-      context: ./honeychain-server
+      context: ./server
     container_name: honeychain-backend
     environment:
       DB_URL: ${DB_URL}
@@ -17,7 +17,7 @@ services:
 
   frontend:
     build:
-      context: .
+      context: ./client
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
         VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}

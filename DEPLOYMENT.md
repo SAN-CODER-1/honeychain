@@ -32,7 +32,7 @@ docker compose up -d --build
 ## 3. Local development (without Docker)
 Backend:
 ```bash
-cd honeychain-server
+cd server
 cp .env.example .env  # fill values
 ./run-local.ps1       # Windows
 # or: mvn spring-boot:run (with env vars exported)

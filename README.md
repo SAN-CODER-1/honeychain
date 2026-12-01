@@ -4,8 +4,8 @@ Honey Chain is a smart beekeeping and honey supply-chain traceability platform. 
 
 This repository is a monorepo containing:
 
-- **Frontend** (`.`): React + TypeScript + Vite dashboard and consumer verification UI
-- **Backend** (`honeychain-server/`): Spring Boot 3 / Java 21 REST API
+- **Frontend** (`client/`): React + TypeScript + Vite dashboard and consumer verification UI
+- **Backend** (`server/`): Spring Boot 3 / Java 21 REST API
 - **Database** (`database/`): PostgreSQL/Supabase migrations and seed data
 - **Harvest simulation** (`harvest-simulation-web/`): standalone local-only teaching simulation
 - **Docs** (`diagram and doc/`): architecture and provisioning documentation
@@ -26,8 +26,11 @@ This repository is a monorepo containing:
 
 ```text
 .
-├── src/                      # React frontend source
-├── honeychain-server/        # Spring Boot backend
+├── client/                   # React frontend source
+│   ├── src/
+│   ├── Dockerfile
+│   └── nginx.conf
+├── server/                   # Spring Boot backend
 ├── database/                 # SQL migrations and seed data
 ├── harvest-simulation-web/   # Standalone local simulation
 ├── diagram and doc/          # Architecture diagrams and docs
@@ -61,10 +64,10 @@ VITE_SUPABASE_URL=https://<project-ref>.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=<publishable-anon-key>
 ```
 
-### Backend (`honeychain-server/.env`)
+### Backend (`server/.env`)
 
 ```bash
-cd honeychain-server
+cd server
 cp .env.example .env
 ```
 
@@ -83,7 +86,7 @@ Never commit `.env` files. Only `.env.example` and `.env.production.example` are
 ### Backend
 
 ```bash
-cd honeychain-server
+cd server
 ./run-local.ps1   # Windows
 # or
 mvn spring-boot:run
@@ -94,6 +97,7 @@ Backend runs on `http://localhost:8080`.
 ### Frontend
 
 ```bash
+cd client
 npm install
 npm run dev
 ```
@@ -105,7 +109,7 @@ Frontend runs on `http://localhost:5173`.
 ### Backend
 
 ```bash
-cd honeychain-server
+cd server
 mvn test
 ```
 
@@ -114,6 +118,7 @@ Database smoke tests require Supabase credentials in environment variables.
 ### Frontend
 
 ```bash
+cd client
 npm run lint
 npm run build
 ```
