@@ -2,18 +2,22 @@ import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Hexagon, Package, CheckCircle, ShieldCheck, AlertTriangle,
-  XCircle, TrendingUp, Activity, Thermometer, Droplets,
-  Scale, BarChart2, Brain, Clock,
+  XCircle, TrendingUp, Activity, Scale, Brain,
 } from 'lucide-react'
 import {
-  ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip as ReTooltip, CartesianGrid, AreaChart, Area,
+  ResponsiveContainer, XAxis, YAxis, Tooltip as ReTooltip, CartesianGrid, AreaChart, Area,
 } from 'recharts'
-import { useDashboardKPIs, useHives, useHoneyBatches, useAIInsights, useLatestReading } from '@/hooks/useData'
-import { StatCard, Card, CardHeader, CardTitle, Badge, Skeleton, EmptyState } from '@/components/ui'
-import { formatDate, timeAgo, formatTemp, formatHumidity, formatWeight } from '@/lib/utils'
-import { demoData } from '@/lib/demoData'
-import { useDemoMode } from '@/contexts/DemoModeContext'
+import {
+  useDashboardKPIs, useHives, useBatches, useAIInsights,
+  useLatestReading, useSensorReadings, readingSourceLabel,
+} from '@/hooks/useData'
+import {
+  StatCard, Card, CardHeader, CardTitle, Badge, Skeleton, EmptyState,
+  ErrorBanner, NoDataSourceLabel, SampleDataBadge,
+} from '@/components/ui'
+import { formatDate, timeAgo, formatTemp, formatHumidity, formatWeight, formatDateTime, formatOrDash } from '@/lib/utils'
 import type { Hive } from '@/lib/supabase'
+import HarvestGoalCard from '@/components/harvest/HarvestGoalCard'
 
 function HiveCard({ hive }: { hive: Hive }) {
   const { data: reading } = useLatestReading(hive.id)
@@ -31,44 +35,56 @@ function HiveCard({ hive }: { hive: Hive }) {
           <div className="font-display font-bold text-gray-900 text-sm">{hive.hive_code}</div>
           <div className="text-xs text-gray-400">{hive.name}</div>
         </div>
-        <Badge variant={statusVariant} className="capitalize">{hive.status}</Badge>
+        <div className="flex flex-col items-end gap-1">
+          <Badge variant={statusVariant} className="capitalize">{hive.status}</Badge>
+          {hive.is_sample && <SampleDataBadge />}
+        </div>
       </div>
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div className="bg-honey-50 rounded-lg p-2">
           <div className="text-gray-400 mb-0.5">Temp</div>
-          <div className="font-semibold text-honey-700">{reading ? formatTemp(reading.temperature) : '—'}</div>
+          <div className="font-semibold text-honey-700">{formatOrDash(reading?.temperature, formatTemp)}</div>
         </div>
         <div className="bg-sky-50 rounded-lg p-2">
           <div className="text-gray-400 mb-0.5">Humidity</div>
-          <div className="font-semibold text-sky-700">{reading ? formatHumidity(reading.humidity) : '—'}</div>
+          <div className="font-semibold text-sky-700">{formatOrDash(reading?.humidity, formatHumidity)}</div>
         </div>
         <div className="bg-sage-50 rounded-lg p-2">
           <div className="text-gray-400 mb-0.5">Weight</div>
-          <div className="font-semibold text-sage-700">{reading ? formatWeight(reading.weight) : '—'}</div>
+          <div className="font-semibold text-sage-700">{formatOrDash(reading?.weight, formatWeight)}</div>
         </div>
         <div className="bg-purple-50 rounded-lg p-2">
           <div className="text-gray-400 mb-0.5">Activity</div>
-          <div className="font-semibold text-purple-700">{reading ? `${reading.bee_activity}%` : '—'}</div>
+          <div className="font-semibold text-purple-700">
+            <NoDataSourceLabel compact />
+          </div>
         </div>
       </div>
     </Card>
   )
 }
 
-function ActivityFeed() {
-  const { data: insights } = useAIInsights()
+function ActivityFeed({ hives }: { hives: Hive[] }) {
+  const { data: insights, error } = useAIInsights()
   const recent = insights.slice(0, 5)
+  const hiveById = new Map(hives.map(hive => [hive.id, hive]))
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Recent AI Insights</CardTitle>
+        <CardTitle>Advisory Observations</CardTitle>
         <Brain size={18} className="text-honey-500" />
       </CardHeader>
       <div className="space-y-3">
-        {recent.length === 0 && <EmptyState title="No insights yet" />}
+        {error && <ErrorBanner message={error} />}
+        {recent.length === 0 && (
+          <EmptyState
+            title="No advisory observations here"
+            description="Advisory model output, including sample rows, is available on each hive's detail page."
+          />
+        )}
         {recent.map(insight => {
-          const hive = demoData.hives.find(h => h.id === insight.hive_id)
+          const hive = hiveById.get(insight.hive_id)
           const severityColors = {
             success: 'bg-sage-50 border-sage-200 text-sage-700',
             warning: 'bg-amber-50 border-amber-200 text-amber-700',
@@ -78,7 +94,7 @@ function ActivityFeed() {
           return (
             <div key={insight.id} className={`border rounded-xl p-3 ${severityColors[insight.severity]}`}>
               <div className="flex items-center justify-between mb-1">
-                <span className="font-semibold text-xs">{hive?.hive_code} · {insight.type.replace('_', ' ').toUpperCase()}</span>
+                <span className="font-semibold text-xs">{hive?.hive_code} · {insight.type}</span>
                 <span className="text-xs opacity-70">{timeAgo(insight.created_at)}</span>
               </div>
               <p className="text-xs opacity-80 leading-relaxed">{insight.message}</p>
@@ -90,48 +106,72 @@ function ActivityFeed() {
   )
 }
 
-function WeightTrendChart() {
-  const { isDemo } = useDemoMode()
-  const readings = isDemo
-    ? demoData.sensorReadings.filter(r => r.hive_id === 'hive-1').slice(-24)
-    : []
+function WeightTrendChart({ hiveId, hiveCode, isSample }: { hiveId?: string; hiveCode?: string; isSample?: boolean }) {
+  const { data: readings, loading, error } = useSensorReadings(hiveId, 1)
 
   const data = readings.map(r => ({
     time: new Date(r.recorded_at).toLocaleTimeString('en-AU', { hour: '2-digit', minute: '2-digit' }),
     weight: r.weight,
-    temperature: r.temperature,
   }))
+  const latest = readings[readings.length - 1] as { recorded_at: string; source?: string } | undefined
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>HIVE-001 – Live Sensor Trend (24h)</CardTitle>
+        <div className="flex items-center gap-2">
+          <CardTitle>{hiveCode ? `${hiveCode} – Weight Trend (24h)` : 'Weight Trend (24h)'}</CardTitle>
+          {isSample && <SampleDataBadge />}
+        </div>
         <Scale size={18} className="text-honey-500" />
       </CardHeader>
-      <ResponsiveContainer width="100%" height={180}>
-        <AreaChart data={data} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
-          <defs>
-            <linearGradient id="weightGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.25} />
-              <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-          <XAxis dataKey="time" tick={{ fontSize: 10 }} interval={3} />
-          <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
-          <ReTooltip
-            contentStyle={{ fontSize: 12, borderRadius: 12, border: '1px solid #fde68a' }}
-            formatter={(v: unknown) => [`${String(v ?? '')} kg`, 'Weight']}
-          />
-          <Area type="monotone" dataKey="weight" stroke="#f59e0b" strokeWidth={2} fill="url(#weightGrad)" dot={false} />
-        </AreaChart>
-      </ResponsiveContainer>
+      {error && <ErrorBanner message={error} />}
+      {loading ? (
+        <Skeleton className="h-[180px]" />
+      ) : data.length === 0 ? (
+        <EmptyState title="No telemetry yet" description="No readings have been received for this hive." />
+      ) : (
+        <ResponsiveContainer width="100%" height={180}>
+          <AreaChart data={data} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+            <defs>
+              <linearGradient id="weightGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.25} />
+                <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+            <XAxis dataKey="time" tick={{ fontSize: 10 }} interval={3} />
+            <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
+            <ReTooltip
+              contentStyle={{ fontSize: 12, borderRadius: 12, border: '1px solid #fde68a' }}
+              formatter={(v: unknown) => [`${String(v ?? '')} kg`, 'Weight']}
+            />
+            <Area type="monotone" dataKey="weight" stroke="#f59e0b" strokeWidth={2} fill="url(#weightGrad)" dot={false} connectNulls={false} />
+          </AreaChart>
+        </ResponsiveContainer>
+      )}
+      {latest && !loading && (
+        <p className="mt-2 text-xs text-gray-400">
+          Latest reading {formatDateTime(latest.recorded_at)} · {readingSourceLabel(latest.source)}
+        </p>
+      )}
     </Card>
   )
 }
 
+function statusLabel(value?: string | null, fallback = 'Pending'): string {
+  if (!value) return fallback
+  return value.replace(/_/g, ' ').replace(/\b\w/g, character => character.toUpperCase())
+}
+
+function blockchainLabel(value?: string | null): string {
+  const normalized = (value ?? '').toLowerCase()
+  if (!normalized || normalized === 'not_anchored') return 'Not anchored'
+  if (normalized === 'pending' || normalized === 'submitted') return 'Verification pending'
+  return statusLabel(value)
+}
+
 function RecentBatches() {
-  const { data: batches } = useHoneyBatches()
+  const { data: batches, loading, error } = useBatches()
   const navigate = useNavigate()
   const recent = batches.slice(0, 5)
 
@@ -142,20 +182,28 @@ function RecentBatches() {
         <Package size={18} className="text-honey-500" />
       </CardHeader>
       <div className="space-y-2">
-        {recent.map(batch => (
+        {error && <ErrorBanner message={error} />}
+        {loading ? (
+          [...Array(3)].map((_, index) => <Skeleton key={index} className="h-14" />)
+        ) : recent.length === 0 ? (
+          <EmptyState title="No batches available" description="Confirmed honey batches will appear here." />
+        ) : recent.map(batch => (
           <div
             key={batch.id}
             className="flex items-center justify-between p-3 rounded-xl hover:bg-honey-50 cursor-pointer transition-colors"
             onClick={() => navigate(`/batches/${batch.id}`)}
           >
             <div>
-              <div className="font-semibold text-sm text-gray-800">{batch.batch_code}</div>
-              <div className="text-xs text-gray-400">{(batch.hive as Hive)?.hive_code} · {formatDate(batch.harvest_date)}</div>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-sm text-gray-800">{batch.batch_code}</span>
+                {batch.is_sample && <SampleDataBadge />}
+              </div>
+              <div className="text-xs text-gray-400">{batch.source_hive_code ?? 'Unknown hive'} · {formatDate(batch.harvest_date ?? batch.created_at)}</div>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-gray-600">{batch.harvest_weight} kg</span>
-              <Badge variant={batch.blockchain_status === 'VERIFIED' ? 'verified' : batch.quality_status === 'SUSPICIOUS' ? 'suspicious' : 'warning'}>
-                {batch.blockchain_status === 'VERIFIED' ? '✓' : '⏳'}
+              <span className="text-sm font-medium text-gray-600">{formatOrDash(batch.total_quantity_kg, formatWeight)}</span>
+              <Badge variant={batch.blockchain_status === 'verified' ? 'verified' : 'warning'}>
+                {blockchainLabel(batch.blockchain_status)}
               </Badge>
             </div>
           </div>
@@ -166,8 +214,12 @@ function RecentBatches() {
 }
 
 export default function DashboardPage() {
-  const { data: kpis, loading: kpiLoading } = useDashboardKPIs()
-  const { data: hives, loading: hivesLoading } = useHives()
+  const { data: kpis, loading: kpiLoading, error: kpiError } = useDashboardKPIs()
+  const { data: hives, loading: hivesLoading, error: hivesError } = useHives()
+  const productionHives = hives.filter(hive => !hive.is_sample)
+  const firstHive = productionHives[0]
+  const sampleCount = hives.length - productionHives.length
+  const noAggregate = { direction: 'neutral' as const, label: 'no aggregate available' }
 
   return (
     <div className="space-y-8">
@@ -176,6 +228,9 @@ export default function DashboardPage() {
         <h1 className="font-display font-bold text-2xl text-gray-900">Dashboard</h1>
         <p className="text-gray-500 text-sm mt-1">AI-powered honey traceability & smart hive monitoring</p>
       </div>
+
+      {hivesError && <ErrorBanner message={hivesError} />}
+      {kpiError && <ErrorBanner message={kpiError} />}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -187,19 +242,34 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <StatCard label="Critical Hives"   value={kpis.criticalHives}    icon={<XCircle size={18} />}      color="red"   loading={kpiLoading} />
-        <StatCard label="Active Batches"   value={kpis.activeBatches}    icon={<Activity size={18} />}     color="honey" loading={kpiLoading} />
-        <StatCard label="Harvest Ready"    value={kpis.harvestReady}     icon={<TrendingUp size={18} />}   color="sage"  loading={kpiLoading} />
-        <StatCard label="Verified Batches" value={kpis.verifiedBatches}  icon={<ShieldCheck size={18} />}  color="sky"   loading={kpiLoading} />
+        <StatCard label="Active Batches"   value="—" icon={<Activity size={18} />}  color="honey" loading={kpiLoading} trend={noAggregate} />
+        <StatCard label="Harvest Ready"    value="—" icon={<TrendingUp size={18} />} color="sage"  loading={kpiLoading} trend={noAggregate} />
+        <StatCard label="Verified Batches" value="—" icon={<ShieldCheck size={18} />} color="sky" loading={kpiLoading} trend={noAggregate} />
       </div>
 
       {/* Main content */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
-          <WeightTrendChart />
+          {firstHive ? (
+            <HarvestGoalCard hive={firstHive} compact />
+          ) : (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Harvest Goal</CardTitle>
+              </CardHeader>
+              <EmptyState
+                title="No production hive available"
+                description={sampleCount > 0
+                  ? `${sampleCount} labelled sample ${sampleCount === 1 ? 'hive is' : 'hives are'} available on the Hives page, but sample data is not used for live harvest-goal monitoring.`
+                  : 'No hive is available yet. Add a hive to monitor its harvest goal.'}
+              />
+            </Card>
+          )}
+          <WeightTrendChart hiveId={firstHive?.id} hiveCode={firstHive?.hive_code} isSample={firstHive?.is_sample} />
           <RecentBatches />
         </div>
         <div>
-          <ActivityFeed />
+          <ActivityFeed hives={hives} />
         </div>
       </div>
 

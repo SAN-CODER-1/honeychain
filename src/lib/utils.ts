@@ -105,7 +105,7 @@ export function getStatusBg(status: string): string {
 }
 
 export function formatWeight(kg: number): string {
-  return `${kg.toFixed(1)} kg`
+  return `${kg} kg`
 }
 
 export function formatTemp(celsius: number): string {
@@ -114,4 +114,10 @@ export function formatTemp(celsius: number): string {
 
 export function formatHumidity(pct: number): string {
   return `${pct.toFixed(0)}%`
+}
+
+/** Formats a possibly absent reading without inventing a zero measurement. */
+export function formatOrDash(value: number | null | undefined, formatter: (value: number) => string): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  return formatter(value)
 }

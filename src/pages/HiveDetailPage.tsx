@@ -2,15 +2,28 @@ import React, { useState, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, Thermometer, Droplets, Scale, Activity, Crown, Package,
-  Brain, DoorOpen, Eye, BarChart2, Hexagon, MapPin, Calendar,
+  Brain, DoorOpen, BarChart2, Hexagon, MapPin, Calendar,
 } from 'lucide-react'
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip as ReTooltip, CartesianGrid,
 } from 'recharts'
-import { useHive, useLatestReading, useSensorReadings, useHoneyBatches, useAIInsights, useHiveOpenings, useRealtimeSensor } from '@/hooks/useData'
-import { Card, CardHeader, CardTitle, Badge, Button, Skeleton, EmptyState, StatusDot, PageHeader } from '@/components/ui'
-import { formatTemp, formatHumidity, formatWeight, formatDate, timeAgo } from '@/lib/utils'
+import {
+  useHive, useLatestReading, useSensorReadings, useBatches,
+  useHiveObservations, useHiveOpenings, useRealtimeSensor, useHiveWeight,
+  recalibrateHiveWeight, readingSourceLabel,
+} from '@/hooks/useData'
+import type { LiveReading } from '@/hooks/useData'
+import type { HiveObservationDto } from '@/types/api'
+import {
+  Card, CardHeader, CardTitle, Badge, Button, Input, Skeleton, EmptyState,
+  PageHeader, ErrorBanner, SampleDataBadge,
+} from '@/components/ui'
+import {
+  formatTemp, formatHumidity, formatWeight, formatDate, formatDateTime, formatOrDash, timeAgo,
+} from '@/lib/utils'
 import type { SensorReading } from '@/lib/supabase'
+import * as apiClient from '@/lib/apiClient'
+import HarvestGoalCard from '@/components/harvest/HarvestGoalCard'
 
 const TIME_FILTERS = [
   { label: '24h', days: 1 },
@@ -18,25 +31,41 @@ const TIME_FILTERS = [
   { label: '30d', days: 30 },
 ]
 
+function statusLabel(value?: string | null, fallback = 'Pending'): string {
+  if (!value) return fallback
+  return value.replace(/_/g, ' ').replace(/\b\w/g, character => character.toUpperCase())
+}
+
+function observationLabel(observation: HiveObservationDto): string {
+  return observation.is_sample
+    ? 'Advisory sample — not live AI data'
+    : 'Advisory model output'
+}
+
+function queenLabel(value: boolean | null): string {
+  if (value === null || value === undefined) return '—'
+  return value ? 'Detected' : 'Not detected'
+}
+
 function SensorChart({ hiveId }: { hiveId: string }) {
   const [days, setDays] = useState(7)
-  const { data: readings } = useSensorReadings(hiveId, days)
+  const { data: readings, loading, error } = useSensorReadings(hiveId, days)
 
+  const latest = readings[readings.length - 1]
   const chartData = readings.map(r => ({
     time: new Date(r.recorded_at).toLocaleString('en-AU', { month: 'short', day: 'numeric', hour: '2-digit' }),
     temperature: r.temperature,
     humidity: r.humidity,
     weight: r.weight,
-    bee_activity: r.bee_activity,
   }))
 
   const metricOptions = [
     { key: 'temperature', label: 'Temperature (°C)', color: '#f59e0b', unit: '°C' },
-    { key: 'humidity',    label: 'Humidity (%)',     color: '#0ea5e9', unit: '%' },
-    { key: 'weight',      label: 'Weight (kg)',       color: '#22c55e', unit: ' kg' },
-    { key: 'bee_activity',label: 'Bee Activity (%)', color: '#8b5cf6', unit: '%' },
+    { key: 'humidity', label: 'Humidity (%)', color: '#0ea5e9', unit: '%' },
+    { key: 'weight', label: 'Weight (kg)', color: '#22c55e', unit: ' kg' },
   ]
   const [metric, setMetric] = useState(metricOptions[0])
+  const activeMetric = metricOptions.find(m => m.key === metric.key) ?? metricOptions[0]
 
   return (
     <Card>
@@ -54,27 +83,31 @@ function SensorChart({ hiveId }: { hiveId: string }) {
           ))}
         </div>
       </CardHeader>
-      <div className="flex gap-2 mb-4 flex-wrap">
+      {error && <ErrorBanner message={error} />}
+      <div className="flex gap-2 mb-4 flex-wrap items-center">
         {metricOptions.map(m => (
           <button
             key={m.key}
             onClick={() => setMetric(m)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all border ${metric.key === m.key ? 'border-transparent text-white' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
-            style={metric.key === m.key ? { backgroundColor: m.color } : {}}
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-all border ${activeMetric.key === m.key ? 'border-transparent text-white' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}
+            style={activeMetric.key === m.key ? { backgroundColor: m.color } : {}}
           >
             {m.label}
           </button>
         ))}
+        <span className="text-xs text-gray-400">Bee activity is advisory only (see observations below)</span>
       </div>
-      {readings.length === 0 ? (
-        <EmptyState title="No sensor readings" description="No data available for this time range" />
+      {loading ? (
+        <Skeleton className="h-[220px]" />
+      ) : readings.length === 0 ? (
+        <EmptyState title="No data in range" description="No readings were received for this time range" />
       ) : (
         <ResponsiveContainer width="100%" height={220}>
           <AreaChart data={chartData} margin={{ top: 5, right: 10, left: -15, bottom: 5 }}>
             <defs>
               <linearGradient id="chartGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor={metric.color} stopOpacity={0.3} />
-                <stop offset="95%" stopColor={metric.color} stopOpacity={0} />
+                <stop offset="5%" stopColor={activeMetric.color} stopOpacity={0.3} />
+                <stop offset="95%" stopColor={activeMetric.color} stopOpacity={0} />
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
@@ -82,18 +115,24 @@ function SensorChart({ hiveId }: { hiveId: string }) {
             <YAxis tick={{ fontSize: 10 }} domain={['auto', 'auto']} />
             <ReTooltip
               contentStyle={{ fontSize: 12, borderRadius: 12 }}
-              formatter={(v: unknown) => [`${String(v ?? '')}${metric.unit}`, metric.label]}
+              formatter={(v: unknown) => [`${String(v ?? '')}${activeMetric.unit}`, activeMetric.label]}
             />
             <Area
               type="monotone"
-              dataKey={metric.key}
-              stroke={metric.color}
+              dataKey={activeMetric.key}
+              stroke={activeMetric.color}
               strokeWidth={2}
               fill="url(#chartGrad)"
               dot={false}
+              connectNulls={false}
             />
           </AreaChart>
         </ResponsiveContainer>
+      )}
+      {latest && !loading && (
+        <p className="mt-2 text-xs text-gray-400">
+          Latest reading {formatDateTime(latest.recorded_at)} ({timeAgo(latest.recorded_at)}) · {readingSourceLabel(latest.source)}
+        </p>
       )}
     </Card>
   )
@@ -119,9 +158,9 @@ function QueenExcluder() {
         <CardTitle>Smart Queen Excluder</CardTitle>
         <Crown size={18} className="text-honey-500" />
       </CardHeader>
+      <p className="mb-2 text-xs text-gray-400">Decorative preview — not live AI data</p>
       <div className="relative bg-honey-50 rounded-xl overflow-hidden h-40 mb-4">
         <svg width="100%" height="100%" viewBox="0 0 120 100">
-          {/* Excluder grid */}
           {[...Array(8)].map((_, i) => (
             <line key={i} x1={10 + i * 14} y1="35" x2={10 + i * 14} y2="65" stroke="#fcd34d" strokeWidth="2" strokeDasharray="2 3" />
           ))}
@@ -130,7 +169,6 @@ function QueenExcluder() {
           <text x="60" y="22" textAnchor="middle" fontSize="8" fill="#92400e" fontWeight="bold">QUEEN EXCLUDER</text>
           <text x="60" y="85" textAnchor="middle" fontSize="7" fill="#6b7280">Brood Box</text>
           <text x="60" y="12" textAnchor="middle" fontSize="7" fill="#6b7280">Honey Super</text>
-          {/* Animated worker bees */}
           {bees.map((bee, i) => (
             <g key={i} transform={`translate(${bee.x}, ${bee.y})`}>
               <ellipse rx="5" ry="3" fill="#fbbf24" stroke="#d97706" strokeWidth="0.5" />
@@ -139,7 +177,6 @@ function QueenExcluder() {
               <ellipse cx="-3" cy="2" rx="2.5" ry="1.5" fill="rgba(186,230,253,0.7)" transform="rotate(30)" />
             </g>
           ))}
-          {/* Queen indicator */}
           <ellipse cx="60" cy="50" rx="7" ry="5" fill="#f59e0b" stroke="#d97706" strokeWidth="1" />
           <text x="60" y="53" textAnchor="middle" fontSize="6" fill="white">♛</text>
         </svg>
@@ -147,21 +184,72 @@ function QueenExcluder() {
       <div className="grid grid-cols-2 gap-3 text-sm">
         <div className="bg-sage-50 rounded-xl p-3">
           <div className="text-xs text-gray-400 mb-1">Worker Traffic</div>
-          <div className="font-semibold text-sage-700">Normal</div>
+          <div className="font-semibold text-sage-700">—</div>
         </div>
         <div className="bg-honey-50 rounded-xl p-3">
           <div className="text-xs text-gray-400 mb-1">Queen Status</div>
-          <div className="font-semibold text-honey-700">✓ Detected</div>
+          <div className="font-semibold text-honey-700">—</div>
         </div>
         <div className="bg-sky-50 rounded-xl p-3">
           <div className="text-xs text-gray-400 mb-1">Congestion</div>
-          <div className="font-semibold text-sky-700">Low</div>
+          <div className="font-semibold text-sky-700">—</div>
         </div>
         <div className="bg-purple-50 rounded-xl p-3">
           <div className="text-xs text-gray-400 mb-1">Movement</div>
-          <div className="font-semibold text-purple-700">Active</div>
+          <div className="font-semibold text-purple-700">—</div>
         </div>
       </div>
+    </Card>
+  )
+}
+
+function AdvisoryObservationsCard({
+  observations, loading, error,
+}: {
+  observations: HiveObservationDto[]
+  loading: boolean
+  error: string | null
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Advisory Bee Observations</CardTitle>
+          <p className="mt-1 text-xs text-gray-400">
+            Advisory only — never used to confirm harvests, quality, or blockchain records.
+          </p>
+        </div>
+        <Brain size={18} className="text-honey-500" />
+      </CardHeader>
+      {error && <ErrorBanner message={error} />}
+      {loading ? (
+        <Skeleton className="h-32" />
+      ) : observations.length === 0 ? (
+        <EmptyState title="No observations available" description="No advisory bee activity observations have been recorded for this hive." />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {observations.slice(0, 8).map(observation => (
+            <div key={observation.id} className="border rounded-xl p-4 bg-gray-50">
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <span className="text-xs font-bold uppercase tracking-wide text-gray-600">
+                  {observation.observation_type.replace(/_/g, ' ')}
+                </span>
+                {observation.is_sample && <SampleDataBadge />}
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div><span className="text-gray-400">Bee count</span><p className="font-semibold text-gray-800">{formatOrDash(observation.bee_count, value => String(value))}</p></div>
+                <div><span className="text-gray-400">Queen</span><p className="font-semibold text-gray-800">{queenLabel(observation.queen_detected)}</p></div>
+                <div><span className="text-gray-400">Confidence</span><p className="font-semibold text-gray-800">{formatOrDash(observation.confidence, value => `${Math.round(value * 100)}%`)}</p></div>
+                <div><span className="text-gray-400">Observed</span><p className="font-semibold text-gray-800">{formatDateTime(observation.observed_at)}</p></div>
+              </div>
+              <div className="mt-3 text-xs text-gray-500">Model: {observation.model_version || 'unspecified'}</div>
+              <div className={`mt-1 text-xs font-medium ${observation.is_sample ? 'text-violet-600' : 'text-sky-600'}`}>
+                {observationLabel(observation)}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </Card>
   )
 }
@@ -169,17 +257,27 @@ function QueenExcluder() {
 export default function HiveDetailPage() {
   const { hiveId } = useParams<{ hiveId: string }>()
   const navigate = useNavigate()
-  const { data: hive, loading: hiveLoading } = useHive(hiveId)
-  const { data: reading, loading: readingLoading } = useLatestReading(hiveId)
-  const { data: batches } = useHoneyBatches(hiveId)
-  const { data: insights } = useAIInsights(hiveId)
-  const { data: openings } = useHiveOpenings(hiveId)
+  const { data: hive, loading: hiveLoading, error: hiveError } = useHive(hiveId)
+  const { data: reading, loading: readingLoading, error: readingError } = useLatestReading(hiveId)
+  const { data: weightState, reload: reloadWeight } = useHiveWeight(hiveId)
+  const [recalWeight, setRecalWeight] = useState('')
+  const [recalReason, setRecalReason] = useState('')
+  const [recalBusy, setRecalBusy] = useState(false)
+  const [recalError, setRecalError] = useState<string | null>(null)
+  const [recalNotice, setRecalNotice] = useState<string | null>(null)
+  const { data: observations, loading: observationsLoading, error: observationsError } = useHiveObservations(hiveId)
+  const { data: batches, error: batchesError } = useBatches()
+  const { data: openings, error: openingsError } = useHiveOpenings(hiveId)
 
   const [liveReading, setLiveReading] = useState<SensorReading | null>(null)
   const handleRealtimeUpdate = useCallback((r: SensorReading) => setLiveReading(r), [])
   useRealtimeSensor(hiveId, handleRealtimeUpdate)
 
-  const currentReading = liveReading ?? reading
+  const currentReading = (liveReading ?? reading) as LiveReading | null
+  const latestObservation = observations[0] ?? null
+  const hiveBatches = hive ? batches.filter(batch => batch.source_hive_code === hive.hive_code) : []
+  const metricsLoading = readingLoading || observationsLoading
+  const hasMetricCards = Boolean(currentReading || latestObservation)
 
   if (hiveLoading) return (
     <div className="space-y-6">
@@ -189,14 +287,27 @@ export default function HiveDetailPage() {
   )
 
   if (!hive) return (
-    <EmptyState icon={<Hexagon size={48} />} title="Hive not found" description="This hive doesn't exist or has been removed" />
+    <div className="space-y-4">
+      {hiveError && <ErrorBanner message={hiveError} />}
+      <EmptyState icon={<Hexagon size={48} />} title="Hive not found" description="This hive doesn't exist or isn't available to your account" />
+    </div>
   )
 
   const statusVariant = (hive.status === 'healthy' ? 'healthy' : hive.status === 'warning' ? 'warning' : hive.status === 'critical' ? 'critical' : 'inactive') as 'healthy' | 'warning' | 'critical' | 'inactive'
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {[hiveError, readingError, openingsError, observationsError, batchesError]
+        .filter((message): message is string => Boolean(message))
+        .map((message, index) => <ErrorBanner key={index} message={message} />)}
+
+      {weightState?.max_capacity_kg != null && currentReading?.weight != null
+        && currentReading.weight > weightState.max_capacity_kg && (
+        <ErrorBanner
+          message={`Warning: the latest hive weight (${currentReading.weight.toFixed(1)} kg) exceeds the configured maximum capacity of ${weightState.max_capacity_kg.toFixed(1)} kg. Verify or recalibrate the sensor reading.`}
+        />
+      )}
+
       <div>
         <button onClick={() => navigate('/hives')} className="flex items-center gap-2 text-sm text-gray-500 hover:text-honey-600 mb-4 transition-colors">
           <ArrowLeft size={16} /> Back to Hives
@@ -204,7 +315,12 @@ export default function HiveDetailPage() {
         <PageHeader
           title={hive.hive_code}
           description={`${hive.name} · ${hive.apiary?.name}`}
-          badge={<Badge variant={statusVariant} className="capitalize">{hive.status}</Badge>}
+          badge={
+            <div className="flex items-center gap-2">
+              {hive.is_sample && <SampleDataBadge />}
+              <Badge variant={statusVariant} className="capitalize">{hive.status}</Badge>
+            </div>
+          }
           actions={
             <>
               <Button variant="secondary" size="sm" onClick={() => navigate(`/batches?hive=${hive.id}`)}>
@@ -217,47 +333,132 @@ export default function HiveDetailPage() {
           }
         />
         <div className="flex items-center gap-4 text-sm text-gray-500">
-          <span className="flex items-center gap-1"><MapPin size={14} />{hive.location}</span>
-          <span className="flex items-center gap-1"><Calendar size={14} />Installed {formatDate(hive.installed_at)}</span>
+          <span className="flex items-center gap-1"><MapPin size={14} />{hive.location || '—'}</span>
+          {hive.installed_at && <span className="flex items-center gap-1"><Calendar size={14} />Installed {formatDate(hive.installed_at)}</span>}
           {liveReading && <span className="flex items-center gap-1 text-sage-600 font-medium animate-pulse">⚡ Live data</span>}
         </div>
       </div>
 
-      {/* Current readings */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {readingLoading ? (
+        {metricsLoading ? (
           [...Array(4)].map((_, i) => <Skeleton key={i} className="h-24" />)
-        ) : currentReading ? (
+        ) : hasMetricCards ? (
           <>
             <Card className="text-center">
               <div className="w-10 h-10 bg-honey-100 rounded-xl flex items-center justify-center mx-auto mb-2"><Thermometer size={20} className="text-honey-600" /></div>
-              <div className="text-2xl font-display font-bold text-honey-700">{formatTemp(currentReading.temperature)}</div>
+              <div className="text-2xl font-display font-bold text-honey-700">{formatOrDash(currentReading?.temperature, formatTemp)}</div>
               <div className="text-xs text-gray-400 mt-1">Temperature</div>
             </Card>
             <Card className="text-center">
               <div className="w-10 h-10 bg-sky-100 rounded-xl flex items-center justify-center mx-auto mb-2"><Droplets size={20} className="text-sky-600" /></div>
-              <div className="text-2xl font-display font-bold text-sky-700">{formatHumidity(currentReading.humidity)}</div>
+              <div className="text-2xl font-display font-bold text-sky-700">{formatOrDash(currentReading?.humidity, formatHumidity)}</div>
               <div className="text-xs text-gray-400 mt-1">Humidity</div>
             </Card>
             <Card className="text-center">
               <div className="w-10 h-10 bg-sage-100 rounded-xl flex items-center justify-center mx-auto mb-2"><Scale size={20} className="text-sage-600" /></div>
-              <div className="text-2xl font-display font-bold text-sage-700">{formatWeight(currentReading.weight)}</div>
+              <div className="text-2xl font-display font-bold text-sage-700">{formatOrDash(currentReading?.weight, formatWeight)}</div>
               <div className="text-xs text-gray-400 mt-1">Hive Weight</div>
             </Card>
             <Card className="text-center">
               <div className="w-10 h-10 bg-purple-100 rounded-xl flex items-center justify-center mx-auto mb-2"><Activity size={20} className="text-purple-600" /></div>
-              <div className="text-2xl font-display font-bold text-purple-700">{currentReading.bee_activity}%</div>
-              <div className="text-xs text-gray-400 mt-1">Bee Activity</div>
+              <div className="text-2xl font-display font-bold text-purple-700">
+                {formatOrDash(latestObservation?.bee_count, value => String(value))}
+              </div>
+              <div className="text-xs text-gray-400 mt-1">Bee count (advisory)</div>
+              <div className={`mt-1 text-[11px] ${latestObservation?.is_sample ? 'text-violet-600' : 'text-sky-600'}`}>
+                {latestObservation ? observationLabel(latestObservation) : 'No observations'}
+              </div>
             </Card>
           </>
         ) : (
           <div className="col-span-4">
-            <EmptyState title="No sensor readings available" description="No sensor data has been recorded for this hive yet." />
+            <EmptyState title="No sensor readings available" description="No sensor data or advisory observations have been recorded for this hive yet." />
           </div>
         )}
       </div>
+      {currentReading && (
+        <p className="-mt-4 text-xs text-gray-400">
+          {hive.device_status === 'active' && (
+            <span className="mr-2 inline-flex items-center gap-1 font-medium text-sage-600">
+              <span className="h-1.5 w-1.5 rounded-full bg-sage-500" /> Online
+            </span>
+          )}
+          Last reading: {timeAgo(currentReading.recorded_at)} · {formatDateTime(currentReading.recorded_at)} · {readingSourceLabel(currentReading.source)}{hive.is_sample ? ' · Sample data' : ''}
+        </p>
+      )}
 
-      {/* Charts & Queen Excluder */}
+      <HarvestGoalCard hive={hive} />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Hive Weight Management</CardTitle>
+          <Scale size={18} className="text-honey-500" />
+        </CardHeader>
+        {weightState ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm mb-4">
+            <div className="bg-gray-50 rounded-xl p-3">
+              <div className="text-xs text-gray-400">Max capacity</div>
+              <div className="font-semibold text-gray-800">{weightState.max_capacity_kg != null ? `${weightState.max_capacity_kg.toFixed(1)} kg` : 'Not set'}</div>
+            </div>
+            <div className="bg-gray-50 rounded-xl p-3">
+              <div className="text-xs text-gray-400">Current weight</div>
+              <div className="font-semibold text-gray-800">{weightState.current_weight_kg != null ? `${weightState.current_weight_kg.toFixed(1)} kg` : 'Unknown'}</div>
+            </div>
+            <div className="bg-gray-50 rounded-xl p-3">
+              <div className="text-xs text-gray-400">Baseline</div>
+              <div className="font-semibold text-gray-800">{weightState.baseline_weight_kg != null ? `${weightState.baseline_weight_kg.toFixed(1)} kg` : 'Unknown'}</div>
+            </div>
+            <div className="bg-gray-50 rounded-xl p-3">
+              <div className="text-xs text-gray-400">Harvested total</div>
+              <div className="font-semibold text-gray-800">{weightState.harvested_weight_kg != null ? `${weightState.harvested_weight_kg.toFixed(1)} kg` : '0.0 kg'}</div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm text-gray-400 mb-4">Weight state is not available yet.</p>
+        )}
+        {weightState?.max_capacity_kg != null && weightState.current_weight_kg != null
+          && weightState.current_weight_kg > weightState.max_capacity_kg && (
+          <p className="mb-4 text-sm font-medium text-red-600">
+            Warning: current weight exceeds configured capacity. Verify or recalibrate the sensor reading.
+          </p>
+        )}
+        {recalError && <ErrorBanner message={recalError} />}
+        {recalNotice && <p className="mb-3 text-sm font-medium text-sage-700">{recalNotice}</p>}
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="text-xs text-gray-500">
+            Recalibrated weight (kg)
+            <Input type="number" min="0" step="0.1" value={recalWeight} onChange={e => setRecalWeight(e.target.value)} aria-label="Recalibrated weight in kilograms" />
+          </label>
+          <label className="text-xs text-gray-500 sm:col-span-2">
+            Reason
+            <Input value={recalReason} onChange={e => setRecalReason(e.target.value)} placeholder="e.g. sensor recalibration" aria-label="Recalibration reason" />
+          </label>
+        </div>
+        <Button
+          className="mt-3"
+          size="sm"
+          disabled={recalBusy || recalWeight.trim() === ''}
+          onClick={async () => {
+            setRecalBusy(true)
+            setRecalError(null)
+            setRecalNotice(null)
+            try {
+              await recalibrateHiveWeight(hive.id, Number(recalWeight), recalReason.trim() || undefined)
+              setRecalNotice('Hive weight recalibrated.')
+              setRecalWeight('')
+              setRecalReason('')
+              reloadWeight()
+            } catch (err) {
+              setRecalError(apiClient.errorMessage(err))
+            } finally {
+              setRecalBusy(false)
+            }
+          }}
+        >
+          Recalibrate weight
+        </Button>
+      </Card>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2">
           <SensorChart hiveId={hive.id} />
@@ -267,32 +468,12 @@ export default function HiveDetailPage() {
         </div>
       </div>
 
-      {/* AI Insights */}
-      {insights.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>AI Insights</CardTitle>
-            <Brain size={18} className="text-honey-500" />
-          </CardHeader>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {insights.map(i => {
-              const sev = { success: 'bg-sage-50 border-sage-200 text-sage-700', warning: 'bg-amber-50 border-amber-200 text-amber-700', critical: 'bg-red-50 border-red-200 text-red-700', info: 'bg-sky-50 border-sky-200 text-sky-700' }
-              return (
-                <div key={i.id} className={`border rounded-xl p-4 ${sev[i.severity]}`}>
-                  <div className="flex justify-between mb-2">
-                    <span className="text-xs font-bold uppercase tracking-wide opacity-70">{i.type.replace('_', ' ')}</span>
-                    <span className="text-xs opacity-60">{Math.round(i.confidence * 100)}% confidence</span>
-                  </div>
-                  <div className="font-semibold text-sm mb-1">{i.result}</div>
-                  <p className="text-xs opacity-80">{i.message}</p>
-                </div>
-              )
-            })}
-          </div>
-        </Card>
-      )}
+      <AdvisoryObservationsCard
+        observations={observations}
+        loading={observationsLoading}
+        error={observationsError}
+      />
 
-      {/* Recent openings */}
       {openings.length > 0 && (
         <Card>
           <CardHeader>
@@ -313,31 +494,29 @@ export default function HiveDetailPage() {
         </Card>
       )}
 
-      {/* Batches */}
       <Card>
         <CardHeader>
-          <CardTitle>Honey Batches ({batches.length})</CardTitle>
+          <CardTitle>Honey Batches ({hiveBatches.length})</CardTitle>
           <Package size={18} className="text-honey-500" />
         </CardHeader>
-        {batches.length === 0 ? (
-          <EmptyState title="No batches for this hive" />
+        {hiveBatches.length === 0 ? (
+          <EmptyState title="No batches for this hive" description="Confirmed honey batches from this hive will appear here." />
         ) : (
           <div className="space-y-2">
-            {batches.map(b => (
+            {hiveBatches.map(batch => (
               <div
-                key={b.id}
+                key={batch.id}
                 className="flex items-center justify-between p-3 bg-gray-50 rounded-xl hover:bg-honey-50 cursor-pointer transition-colors"
-                onClick={() => navigate(`/batches/${b.id}`)}
+                onClick={() => navigate(`/batches/${batch.id}`)}
               >
-                <div>
-                  <span className="font-semibold text-gray-800">{b.batch_code}</span>
-                  <span className="text-gray-400 ml-2 text-xs">{formatDate(b.harvest_date)}</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-800">{batch.batch_code}</span>
+                  {batch.is_sample && <SampleDataBadge />}
+                  <span className="text-gray-400 ml-2 text-xs">{formatDate(batch.harvest_date ?? batch.created_at)}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm text-gray-600">{b.harvest_weight} kg</span>
-                  <Badge variant={b.blockchain_status === 'VERIFIED' ? 'verified' : b.quality_status === 'SUSPICIOUS' ? 'suspicious' : 'warning'}>
-                    {b.blockchain_status === 'VERIFIED' ? '✓ Verified' : b.curing_status === 'in_progress' ? 'Curing' : 'Pending'}
-                  </Badge>
+                  <span className="text-sm text-gray-600">{formatOrDash(batch.total_quantity_kg, formatWeight)}</span>
+                  <Badge variant="default">{statusLabel(batch.status)}</Badge>
                 </div>
               </div>
             ))}

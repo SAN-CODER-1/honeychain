@@ -1,11 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Search, Bell, ChevronDown, Database, Zap, User } from 'lucide-react'
-import { cn } from '@/lib/utils'
-import { useDemoMode } from '@/contexts/DemoModeContext'
+import { Search, Bell, ChevronDown, UserRound, LogOut } from 'lucide-react'
+import { useAuth } from '@/contexts/AuthContext'
 import { useApiary } from '@/contexts/ApiaryContext'
-import { useApiaries } from '@/hooks/useData'
-import { demoData } from '@/lib/demoData'
+import { useApiaries, useHives } from '@/hooks/useData'
+import { useProfile } from '@/hooks/useProfile'
 import { MobileSidebar } from './Sidebar'
 
 function GlobalSearch() {
@@ -14,6 +13,7 @@ function GlobalSearch() {
   const [open, setOpen] = useState(false)
   const navigate = useNavigate()
   const ref = useRef<HTMLDivElement>(null)
+  const { data: hives } = useHives()
 
   useEffect(() => {
     function handler(e: MouseEvent) {
@@ -28,26 +28,24 @@ function GlobalSearch() {
     const q = query.toLowerCase()
     const found: typeof results = []
 
-    demoData.hives.forEach(h => {
-      if (h.hive_code.toLowerCase().includes(q) || h.name.toLowerCase().includes(q)) {
-        found.push({ type: 'Hive', label: h.hive_code, sub: h.name, to: `/hives/${h.id}` })
+    hives.forEach(hive => {
+      if (hive.hive_code.toLowerCase().includes(q) || hive.name.toLowerCase().includes(q)) {
+        found.push({ type: 'Hive', label: hive.hive_code, sub: hive.name, to: `/hives/${hive.id}` })
       }
     })
-    demoData.honeyBatches.forEach(b => {
-      if (b.batch_code.toLowerCase().includes(q)) {
-        const hive = demoData.hives.find(h => h.id === b.hive_id)
-        found.push({ type: 'Batch', label: b.batch_code, sub: hive?.hive_code ?? '', to: `/batches/${b.id}` })
-      }
+    const apiaries = new Map<string, { name: string; location: string }>()
+    hives.forEach(hive => {
+      if (hive.apiary) apiaries.set(hive.apiary.id, hive.apiary)
     })
-    demoData.apiaries.forEach(a => {
-      if (a.name.toLowerCase().includes(q) || a.location.toLowerCase().includes(q)) {
-        found.push({ type: 'Apiary', label: a.name, sub: a.location, to: '/' })
+    apiaries.forEach(apiary => {
+      if (apiary.name.toLowerCase().includes(q) || apiary.location.toLowerCase().includes(q)) {
+        found.push({ type: 'Apiary', label: apiary.name, sub: apiary.location, to: '/' })
       }
     })
 
     setResults(found.slice(0, 8))
     setOpen(true)
-  }, [query])
+  }, [query, hives])
 
   return (
     <div ref={ref} className="relative hidden sm:block">
@@ -56,7 +54,7 @@ function GlobalSearch() {
         <input
           value={query}
           onChange={e => setQuery(e.target.value)}
-          placeholder="Search hives, batches, apiaries…"
+          placeholder="Search hives and apiaries…"
           className="pl-9 pr-4 py-2 rounded-xl border border-gray-200 bg-gray-50 text-sm text-gray-800 placeholder-gray-400 w-72 focus:outline-none focus:ring-2 focus:ring-honey-400 focus:bg-white transition-all"
         />
       </div>
@@ -84,7 +82,6 @@ function GlobalSearch() {
 function ApiarySelector() {
   const { data: apiaries } = useApiaries()
   const { selectedApiaryId, setSelectedApiaryId } = useApiary()
-  const selected = apiaries.find(a => a.id === selectedApiaryId)
 
   return (
     <div className="relative flex items-center gap-1">
@@ -103,30 +100,84 @@ function ApiarySelector() {
   )
 }
 
-function DemoToggle() {
-  const { isDemo, toggleDemo } = useDemoMode()
-  return (
-    <button
-      onClick={toggleDemo}
-      className={cn(
-        'flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium transition-all duration-200 border',
-        isDemo
-          ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
-          : 'bg-sage-50 text-sage-700 border-sage-200 hover:bg-sage-100',
-      )}
-    >
-      {isDemo ? <Database size={14} /> : <Zap size={14} />}
-      <span className="hidden sm:inline">{isDemo ? 'Demo Data' : 'Live Data'}</span>
-    </button>
-  )
-}
-
 function NotificationBell() {
   return (
     <button className="relative p-2 rounded-xl hover:bg-gray-100 text-gray-500 transition-colors">
       <Bell size={18} />
       <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full" />
     </button>
+  )
+}
+
+function UserMenu() {
+  const { session, signOut } = useAuth()
+  const { data: profile } = useProfile()
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    function handler(event: MouseEvent) {
+      if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  if (!session) return null
+
+  const displayName = profile?.full_name?.trim() || profile?.email || session.user.email || 'Account'
+  const email = profile?.email || session.user.email || ''
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen(value => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Open user menu"
+        className="flex items-center gap-2 px-2 py-1.5 rounded-xl hover:bg-gray-100 transition-colors focus:outline-none focus:ring-2 focus:ring-honey-400"
+      >
+        <span className="w-7 h-7 bg-honey-100 rounded-full flex items-center justify-center">
+          <UserRound size={14} className="text-honey-600" />
+        </span>
+        <span className="hidden md:inline max-w-[140px] truncate text-sm font-medium text-gray-700">{displayName}</span>
+        <ChevronDown size={14} className="text-gray-400" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div role="menu" className="absolute right-0 top-full mt-2 w-60 bg-white rounded-2xl shadow-card-hover border border-gray-100 overflow-hidden z-50">
+          <div className="px-4 py-3 border-b border-gray-100">
+            <p className="font-semibold text-sm text-gray-900 truncate" title={displayName}>{displayName}</p>
+            <p className="text-xs text-gray-400 truncate" title={email}>{email}</p>
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { setOpen(false); navigate('/profile') }}
+            className="w-full flex items-center gap-2 px-4 py-3 text-left text-sm text-gray-700 hover:bg-honey-50 transition-colors"
+          >
+            <UserRound size={15} aria-hidden="true" /> My profile
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              signOut().catch((err: unknown) => {
+                setError(err instanceof Error ? err.message : 'Unable to sign out')
+              })
+            }}
+            className="w-full flex items-center gap-2 px-4 py-3 text-left text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+          >
+            <LogOut size={15} aria-hidden="true" /> Sign out
+          </button>
+        </div>
+      )}
+      {error && <span role="alert" className="sr-only">{error}</span>}
+    </div>
   )
 }
 
@@ -139,13 +190,8 @@ export function Topbar() {
       </div>
       <div className="flex items-center gap-2">
         <ApiarySelector />
-        <DemoToggle />
         <NotificationBell />
-        <button className="flex items-center gap-2 p-2 rounded-xl hover:bg-gray-100 transition-colors">
-          <div className="w-7 h-7 bg-honey-100 rounded-full flex items-center justify-center">
-            <User size={14} className="text-honey-600" />
-          </div>
-        </button>
+        <UserMenu />
       </div>
     </header>
   )

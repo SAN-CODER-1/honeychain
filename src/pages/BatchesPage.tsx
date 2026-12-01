@@ -1,24 +1,33 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Package, Search, Filter, QrCode, ShieldCheck, Clock, CheckCircle } from 'lucide-react'
-import { useHoneyBatches } from '@/hooks/useData'
-import { Card, Badge, Button, Input, Select, PageHeader, Skeleton, EmptyState } from '@/components/ui'
-import { formatDate, formatWeight } from '@/lib/utils'
-import type { HoneyBatch, Hive } from '@/lib/supabase'
+import { Package, Search, Filter, QrCode, ShieldCheck, Clock } from 'lucide-react'
+import { useBatches } from '@/hooks/useData'
+import {
+  Card, Badge, Input, PageHeader, Skeleton, EmptyState, ErrorBanner, SampleDataBadge,
+} from '@/components/ui'
+import { formatDate, formatWeight, formatOrDash } from '@/lib/utils'
+import type { BatchSummaryDto } from '@/types/api'
 
-type FilterType = 'all' | 'normal' | 'suspicious' | 'lab' | 'verified' | 'curing'
+type FilterType = 'all' | 'verified' | 'pending' | 'sample'
 
-function getBatchBadge(batch: HoneyBatch) {
-  if (batch.blockchain_status === 'VERIFIED') return <Badge variant="verified">✓ Verified</Badge>
-  if (batch.quality_status === 'SUSPICIOUS') return <Badge variant="suspicious">⚠ Suspicious</Badge>
-  if (batch.quality_status === 'REQUIRES_LAB_VERIFICATION') return <Badge variant="lab">🔬 Lab Required</Badge>
-  if (batch.curing_status === 'in_progress') return <Badge variant="warning">⏳ Curing</Badge>
-  return <Badge variant="default">Pending</Badge>
+function statusLabel(value?: string | null, fallback = 'Pending'): string {
+  if (!value) return fallback
+  return value.replace(/_/g, ' ').replace(/\b\w/g, character => character.toUpperCase())
 }
 
-function BatchRow({ batch }: { batch: HoneyBatch }) {
+function blockchainLabel(value?: string | null): string {
+  const normalized = (value ?? '').toLowerCase()
+  if (!normalized || normalized === 'not_anchored') return 'Not anchored'
+  if (normalized === 'pending' || normalized === 'submitted') return 'Verification pending'
+  return statusLabel(value)
+}
+
+function qrLabel(value?: string | null): string {
+  return (value ?? '').toLowerCase() === 'generated' ? 'QR available' : 'QR pending'
+}
+
+function BatchRow({ batch }: { batch: BatchSummaryDto }) {
   const navigate = useNavigate()
-  const hive = batch.hive as Hive & { apiary?: { name: string } }
 
   return (
     <tr
@@ -26,81 +35,66 @@ function BatchRow({ batch }: { batch: HoneyBatch }) {
       onClick={() => navigate(`/batches/${batch.id}`)}
     >
       <td className="px-4 py-3">
-        <div className="font-semibold text-gray-900 text-sm">{batch.batch_code}</div>
-        <div className="text-xs text-gray-400">{formatDate(batch.created_at)}</div>
+        <div className="flex items-center gap-2">
+          <div className="font-semibold text-gray-900 text-sm">{batch.batch_code}</div>
+          {batch.is_sample && <SampleDataBadge />}
+        </div>
+        <div className="text-xs text-gray-400">{batch.public_id}</div>
       </td>
-      <td className="px-4 py-3">
-        <div className="text-sm font-medium text-gray-700">{hive?.hive_code}</div>
-        <div className="text-xs text-gray-400">{hive?.name}</div>
-      </td>
-      <td className="px-4 py-3 text-sm text-gray-600">{hive?.apiary?.name}</td>
-      <td className="px-4 py-3 text-sm text-gray-700 font-medium">{formatDate(batch.harvest_date)}</td>
-      <td className="px-4 py-3 text-sm font-semibold text-gray-800">{formatWeight(batch.harvest_weight)}</td>
-      <td className="px-4 py-3">
-        <Badge variant={batch.curing_status === 'complete' ? 'verified' : batch.curing_status === 'in_progress' ? 'warning' : 'default'}>
-          {batch.curing_status === 'complete' ? 'Complete' : batch.curing_status === 'in_progress' ? 'In Progress' : 'Pending'}
-        </Badge>
-      </td>
-      <td className="px-4 py-3">
-        <Badge variant={
-          batch.quality_status === 'NORMAL' ? 'normal' :
-          batch.quality_status === 'SUSPICIOUS' ? 'suspicious' :
-          batch.quality_status === 'REQUIRES_LAB_VERIFICATION' ? 'lab' : 'default'
-        }>
-          {batch.quality_status === 'NORMAL' ? '✓ Normal' :
-           batch.quality_status === 'SUSPICIOUS' ? '⚠ Suspicious' :
-           batch.quality_status === 'REQUIRES_LAB_VERIFICATION' ? '🔬 Lab' : 'Pending'}
-        </Badge>
-      </td>
-      <td className="px-4 py-3">
-        <Badge variant={batch.blockchain_status === 'VERIFIED' ? 'verified' : batch.blockchain_status === 'PENDING' ? 'warning' : 'default'}>
-          {batch.blockchain_status === 'VERIFIED' ? '✓ Verified' : batch.blockchain_status === 'PENDING' ? 'Pending' : 'Not Submitted'}
-        </Badge>
-      </td>
-      <td className="px-4 py-3">
-        <Badge variant={batch.qr_status === 'generated' ? 'normal' : 'default'}>
-          {batch.qr_status === 'generated' ? <><QrCode size={10} /> Ready</> : 'Not Generated'}
-        </Badge>
-      </td>
+      <td className="px-4 py-3 text-sm font-medium text-gray-700">{batch.source_hive_code ?? '—'}</td>
+      <td className="px-4 py-3 text-sm text-gray-700 font-medium">{formatDate(batch.harvest_date ?? batch.created_at)}</td>
+      <td className="px-4 py-3 text-sm font-semibold text-gray-800">{formatOrDash(batch.total_quantity_kg, formatWeight)}</td>
+      <td className="px-4 py-3"><Badge variant="default">{statusLabel(batch.status)}</Badge></td>
+      <td className="px-4 py-3"><Badge variant="default">{statusLabel(batch.quality_status, 'Pending')}</Badge></td>
+      <td className="px-4 py-3"><Badge variant="default">{blockchainLabel(batch.blockchain_status)}</Badge></td>
+      <td className="px-4 py-3"><Badge variant="default">{qrLabel(batch.qr_status)}</Badge></td>
     </tr>
   )
 }
 
 const FILTER_TABS: { label: string; value: FilterType; icon: React.ReactNode }[] = [
   { label: 'All', value: 'all', icon: <Package size={14} /> },
-  { label: 'Verified', value: 'verified', icon: <ShieldCheck size={14} /> },
-  { label: 'Curing', value: 'curing', icon: <Clock size={14} /> },
-  { label: 'Normal', value: 'normal', icon: <CheckCircle size={14} /> },
-  { label: 'Suspicious', value: 'suspicious', icon: <Filter size={14} /> },
+  { label: 'Anchored', value: 'verified', icon: <ShieldCheck size={14} /> },
+  { label: 'Pending', value: 'pending', icon: <Clock size={14} /> },
+  { label: 'Samples', value: 'sample', icon: <Filter size={14} /> },
 ]
 
 export default function BatchesPage() {
-  const { data: batches, loading } = useHoneyBatches()
+  const { data: batches, loading, error } = useBatches()
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<FilterType>('all')
-  const navigate = useNavigate()
 
-  const filtered = batches.filter(b => {
-    const hive = b.hive as Hive
-    const q = search.toLowerCase()
-    const matchSearch = !q || b.batch_code.toLowerCase().includes(q) || hive?.hive_code?.toLowerCase().includes(q)
-    const matchFilter =
+  const filtered = useMemo(() => batches.filter(batch => {
+    const query = search.trim().toLowerCase()
+    const matchesSearch = !query ||
+      batch.batch_code.toLowerCase().includes(query) ||
+      batch.public_id.toLowerCase().includes(query) ||
+      (batch.source_hive_code ?? '').toLowerCase().includes(query)
+
+    const matchesFilter =
       filter === 'all' ||
-      (filter === 'verified' && b.blockchain_status === 'VERIFIED') ||
-      (filter === 'curing' && b.curing_status === 'in_progress') ||
-      (filter === 'normal' && b.quality_status === 'NORMAL') ||
-      (filter === 'suspicious' && (b.quality_status === 'SUSPICIOUS' || b.quality_status === 'REQUIRES_LAB_VERIFICATION'))
-    return matchSearch && matchFilter
-  })
+      (filter === 'verified' && batch.blockchain_status.toLowerCase() === 'verified') ||
+      (filter === 'pending' && batch.blockchain_status.toLowerCase() !== 'verified') ||
+      (filter === 'sample' && batch.is_sample)
+
+    return matchesSearch && matchesFilter
+  }), [batches, search, filter])
+
+  const countFor = (value: FilterType): number => {
+    if (value === 'all') return batches.length
+    if (value === 'verified') return batches.filter(batch => batch.blockchain_status.toLowerCase() === 'verified').length
+    if (value === 'pending') return batches.filter(batch => batch.blockchain_status.toLowerCase() !== 'verified').length
+    return batches.filter(batch => batch.is_sample).length
+  }
 
   return (
     <div className="space-y-6">
+      {error && <ErrorBanner message={error} />}
       <PageHeader
         title="Honey Batches"
-        description={`${batches.length} batches across all hives`}
+        description={`${batches.length} traceable batches from confirmed harvests`}
       />
 
-      {/* Filter tabs */}
       <div className="flex gap-2 flex-wrap">
         {FILTER_TABS.map(tab => (
           <button
@@ -114,44 +108,46 @@ export default function BatchesPage() {
           >
             {tab.icon}{tab.label}
             <span className={`ml-1 px-1.5 py-0.5 rounded-full text-xs ${filter === tab.value ? 'bg-white/20' : 'bg-gray-100'}`}>
-              {tab.value === 'all' ? batches.length :
-               tab.value === 'verified' ? batches.filter(b => b.blockchain_status === 'VERIFIED').length :
-               tab.value === 'curing' ? batches.filter(b => b.curing_status === 'in_progress').length :
-               tab.value === 'normal' ? batches.filter(b => b.quality_status === 'NORMAL').length :
-               batches.filter(b => b.quality_status === 'SUSPICIOUS' || b.quality_status === 'REQUIRES_LAB_VERIFICATION').length
-              }
+              {countFor(tab.value)}
             </span>
           </button>
         ))}
       </div>
 
-      {/* Search */}
       <div className="relative">
         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-        <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by batch code or hive…" className="pl-9 max-w-sm" />
+        <Input
+          value={search}
+          onChange={event => setSearch(event.target.value)}
+          placeholder="Search by batch code, public ID, or hive…"
+          className="pl-9 max-w-sm"
+          aria-label="Search batches"
+        />
       </div>
 
-      {/* Table */}
       <Card className="p-0 overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3">
-            {[...Array(5)].map((_, i) => <Skeleton key={i} className="h-12" />)}
+            {[...Array(5)].map((_, index) => <Skeleton key={index} className="h-12" />)}
           </div>
         ) : filtered.length === 0 ? (
           <div className="p-6">
-            <EmptyState icon={<Package size={48} />} title="No batches found" description="Try adjusting your filters" />
+            <EmptyState
+              icon={<Package size={48} />}
+              title={batches.length === 0 ? 'No batches available' : 'No batches found'}
+              description={batches.length === 0 ? 'Confirmed honey batches will appear here.' : 'Try adjusting your search or filters.'}
+            />
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr className="border-b border-gray-100 bg-gray-50">
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Batch ID</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Hive</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Apiary</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Batch</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Source Hive</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Harvest Date</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Weight</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Curing</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Quantity</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Status</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Quality</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">Blockchain</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide">QR</th>
@@ -164,6 +160,10 @@ export default function BatchesPage() {
           </div>
         )}
       </Card>
+
+      <p className="flex items-center gap-1.5 text-xs text-gray-400">
+        <QrCode size={13} /> QR codes are not proof of blockchain verification.
+      </p>
     </div>
   )
 }

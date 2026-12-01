@@ -1,4 +1,5 @@
 import React from 'react'
+import { AlertCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 // ─── Skeleton ─────────────────────────────────────────────────────────────────
@@ -7,7 +8,7 @@ export function Skeleton({ className }: { className?: string }) {
 }
 
 // ─── Badge ────────────────────────────────────────────────────────────────────
-type BadgeVariant = 'healthy' | 'warning' | 'critical' | 'inactive' | 'verified' | 'suspicious' | 'lab' | 'normal' | 'default'
+type BadgeVariant = 'healthy' | 'warning' | 'critical' | 'inactive' | 'verified' | 'suspicious' | 'lab' | 'normal' | 'sample' | 'default'
 
 const badgeVariants: Record<BadgeVariant, string> = {
   healthy:  'bg-sage-100 text-sage-700 border border-sage-200',
@@ -18,6 +19,7 @@ const badgeVariants: Record<BadgeVariant, string> = {
   suspicious: 'bg-amber-100 text-amber-700 border border-amber-200',
   lab:      'bg-red-100 text-red-700 border border-red-200',
   normal:   'bg-sky-100 text-sky-700 border border-sky-200',
+  sample:   'bg-violet-100 text-violet-700 border border-violet-200',
   default:  'bg-gray-100 text-gray-700 border border-gray-200',
 }
 
@@ -27,6 +29,11 @@ export function Badge({ children, variant = 'default', className }: { children: 
       {children}
     </span>
   )
+}
+
+/** Clearly marks seeded records so they are never mistaken for live production data. */
+export function SampleDataBadge({ className }: { className?: string }) {
+  return <Badge variant="sample" className={className}>Sample data</Badge>
 }
 
 // ─── Card ─────────────────────────────────────────────────────────────────────
@@ -236,5 +243,28 @@ export function Tooltip({ children, label }: { children: React.ReactNode; label:
         {label}
       </div>
     </div>
+  )
+}
+
+// ─── Error banner ────────────────────────────────────────────────────────────
+export function ErrorBanner({ message }: { message: string }) {
+  return (
+    <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+      <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+      <span>{message}</span>
+    </div>
+  )
+}
+
+// ─── Explicit "no producer" marker for bee activity ─────────────────────────
+export function NoDataSourceLabel({ compact = false }: { compact?: boolean }) {
+  return (
+    <Tooltip label="No data source">
+      <span title="No data source" className="inline-flex items-center gap-1 text-xs text-gray-400">
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">No data source</span>
+        {!compact && <span aria-hidden="true">No data source</span>}
+      </span>
+    </Tooltip>
   )
 }

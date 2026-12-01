@@ -30,3 +30,12 @@ If you are developing a production application, we recommend enabling type-aware
 ```
 
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+
+## Harvest goal simulation
+
+The interactive teaching simulation is deliberately **not** part of this React app. It lives in
+`../harvest-simulation-web`, runs on port `5174`, and is labelled local-only. This dashboard shows
+only live harvest-goal data or an explicit empty state; illustrative figures are not shown as hive data.
+Rows seeded with `[SAMPLE-DATA]` stay visible in management lists with a sample badge, but they are
+excluded from dashboard KPIs and the live harvest-goal card. The goal editor is available from the
+empty state, and harvesting stays disabled until live smoothed weight reaches 95% of the target.

@@ -1,7 +1,8 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
 import { ApiaryProvider } from '@/contexts/ApiaryContext'
-import { DemoModeProvider } from '@/contexts/DemoModeContext'
+import { AuthProvider, useAuth } from '@/contexts/AuthContext'
+import { Spinner } from '@/components/ui'
 import DashboardPage from '@/pages/DashboardPage'
 import HivesPage from '@/pages/HivesPage'
 import HiveDetailPage from '@/pages/HiveDetailPage'
@@ -11,28 +12,52 @@ import SensorAnalyticsPage from '@/pages/SensorAnalyticsPage'
 import CuringAnalyticsPage from '@/pages/CuringAnalyticsPage'
 import OpeningHistoryPage from '@/pages/OpeningHistoryPage'
 import VerifyBatchPage from '@/pages/VerifyBatchPage'
+import SignInPage from '@/pages/SignInPage'
+import ProfilePage from '@/pages/ProfilePage'
+import HarvestSessionPage from '@/pages/HarvestSessionPage'
+
+function ProtectedLayout() {
+  const { session, loading } = useAuth()
+  const location = useLocation()
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 text-gray-500">
+        <Spinner size="lg" />
+        <span className="text-sm">Restoring session…</span>
+      </div>
+    )
+  }
+
+  if (!session) return <Navigate to="/signin" replace state={{ from: location }} />
+
+  return <Layout />
+}
 
 function App() {
   return (
     <BrowserRouter>
-      <DemoModeProvider>
+      <AuthProvider>
         <ApiaryProvider>
           <Routes>
+            <Route path="/signin" element={<SignInPage />} />
             <Route path="verify/:batchCode" element={<VerifyBatchPage />} />
-            <Route element={<Layout />}>
+            <Route element={<ProtectedLayout />}>
               <Route index element={<DashboardPage />} />
               <Route path="hives" element={<HivesPage />} />
               <Route path="hives/:hiveId" element={<HiveDetailPage />} />
+              <Route path="harvest-sessions/:sessionId" element={<HarvestSessionPage />} />
               <Route path="batches" element={<BatchesPage />} />
               <Route path="batches/:batchId" element={<BatchDetailPage />} />
               <Route path="analytics/sensors" element={<SensorAnalyticsPage />} />
               <Route path="analytics/curing" element={<CuringAnalyticsPage />} />
               <Route path="openings" element={<OpeningHistoryPage />} />
+              <Route path="profile" element={<ProfilePage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>
         </ApiaryProvider>
-      </DemoModeProvider>
+      </AuthProvider>
     </BrowserRouter>
   )
 }

@@ -1,7 +1,9 @@
 import React, { useState } from 'react'
-import { useHives, useHoneyBatches, useSensorReadings } from '@/hooks/useData'
-import { Card, CardHeader, CardTitle, Badge, Select, PageHeader, EmptyState } from '@/components/ui'
-import { demoData } from '@/lib/demoData'
+import { useHives, useBatches, useSensorReadings } from '@/hooks/useData'
+import {
+  Card, CardHeader, CardTitle, Badge, Select, PageHeader, EmptyState, SampleDataBadge,
+} from '@/components/ui'
+import { formatOrDash, formatWeight } from '@/lib/utils'
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip as ReTooltip, CartesianGrid,
 } from 'recharts'
@@ -19,26 +21,34 @@ function CuringProgressBar({ value, max = 100 }: { value: number; max?: number }
   )
 }
 
+function statusLabel(value?: string | null, fallback = 'Pending'): string {
+  if (!value) return fallback
+  return value.replace(/_/g, ' ').replace(/\b\w/g, character => character.toUpperCase())
+}
+
 export default function CuringAnalyticsPage() {
   const { data: hives } = useHives()
-  const { data: batches } = useHoneyBatches()
+  const { data: batches } = useBatches()
   const [selectedHive, setSelectedHive] = useState('')
-  const hiveId = selectedHive || hives[0]?.id || 'hive-1'
+  const hiveId = selectedHive || hives[0]?.id || ''
   const { data: readings } = useSensorReadings(hiveId, 30)
 
-  const hive = hives.find(h => h.id === hiveId)
-  const hiveBatches = batches.filter(b => b.hive_id === hiveId)
-  const activeBatch = hiveBatches.find(b => b.curing_status === 'in_progress') ?? hiveBatches[0]
+  const selectedHiveRecord = hives.find(hive => hive.id === hiveId)
+  const hiveBatches = batches.filter(batch =>
+    Boolean(batch.source_hive_code) && batch.source_hive_code === selectedHiveRecord?.hive_code,
+  )
+  const activeBatch = hiveBatches[0]
 
-  // Get AI insight for curing
-  const curingInsight = demoData.aiInsights.find(i => i.hive_id === hiveId && i.type === 'curing')
-
-  // Compute curing progress from humidity trend
-  const humidity = readings.map(r => r.humidity)
-  const initialHum = humidity[0] ?? 75
-  const currentHum = humidity[humidity.length - 1] ?? 68
+  // Compute curing progress only from real humidity readings.
+  const humidity = readings
+    .map(r => r.humidity)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
+  const initialHum = humidity.length > 0 ? humidity[0] : null
+  const currentHum = humidity.length > 0 ? humidity[humidity.length - 1] : null
   const targetHum = 60
-  const curingPct = Math.min(Math.max(((initialHum - currentHum) / (initialHum - targetHum)) * 100, 0), 100)
+  const curingPct = initialHum !== null && currentHum !== null && initialHum !== targetHum
+    ? Math.min(Math.max(((initialHum - currentHum) / (initialHum - targetHum)) * 100, 0), 100)
+    : null
 
   const data = readings.slice(-30).map(r => ({
     time: new Date(r.recorded_at).toLocaleDateString('en-AU', { month: 'short', day: 'numeric' }),
@@ -46,11 +56,6 @@ export default function CuringAnalyticsPage() {
     weight: r.weight,
     temperature: r.temperature,
   }))
-
-  const resultColor = (curingInsight?.result === 'Normal' || curingInsight?.result === 'Above Average')
-    ? 'text-sage-600 bg-sage-50 border-sage-200'
-    : curingInsight?.result?.includes('Anomaly') ? 'text-amber-700 bg-amber-50 border-amber-200'
-    : 'text-sky-600 bg-sky-50 border-sky-200'
 
   return (
     <div className="space-y-6">
@@ -61,29 +66,43 @@ export default function CuringAnalyticsPage() {
           {hives.map(h => <option key={h.id} value={h.id}>{h.hive_code} – {h.name}</option>)}
         </Select>
         {activeBatch && (
-          <Badge variant="warning">{activeBatch.batch_code} – Curing</Badge>
+          <Badge variant="warning">{activeBatch.batch_code} – {statusLabel(activeBatch.status)}</Badge>
         )}
       </div>
+
+      {readings.length === 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-700">
+          No telemetry is available for this hive and time range. Curing values below are unavailable rather than estimated.
+        </div>
+      )}
 
       {/* Curing progress */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card>
           <CardHeader><CardTitle>Curing Progress</CardTitle></CardHeader>
           <div className="space-y-3">
-            <div className="text-3xl font-display font-bold text-honey-600">{curingPct.toFixed(0)}%</div>
-            <CuringProgressBar value={curingPct} />
-            <div className="text-xs text-gray-400">Based on humidity reduction from {initialHum.toFixed(0)}% → {targetHum}% target</div>
+            <div className="text-3xl font-display font-bold text-honey-600">{curingPct === null ? '—' : `${curingPct.toFixed(0)}%`}</div>
+            {curingPct === null ? (
+              <div className="text-xs text-gray-400">No humidity readings available</div>
+            ) : (
+              <>
+                <CuringProgressBar value={curingPct} />
+                <div className="text-xs text-gray-400">Based on humidity reduction from {initialHum!.toFixed(0)}% → {targetHum}% target</div>
+              </>
+            )}
           </div>
         </Card>
 
         <Card>
           <CardHeader><CardTitle>Current Moisture</CardTitle></CardHeader>
           <div className="space-y-2">
-            <div className="text-3xl font-display font-bold text-sky-600">{currentHum.toFixed(0)}%</div>
+            <div className="text-3xl font-display font-bold text-sky-600">{currentHum === null ? '—' : `${currentHum.toFixed(0)}%`}</div>
             <div className="text-xs text-gray-400">Hive humidity</div>
-            <div className={`text-xs font-medium px-2 py-1 rounded-full inline-block ${currentHum <= 68 ? 'bg-sage-100 text-sage-700' : 'bg-amber-100 text-amber-700'}`}>
-              {currentHum <= 68 ? '✓ On track' : '⚠ Monitor closely'}
-            </div>
+            {currentHum !== null && (
+              <div className={`text-xs font-medium px-2 py-1 rounded-full inline-block ${currentHum <= 68 ? 'bg-sage-100 text-sage-700' : 'bg-amber-100 text-amber-700'}`}>
+                {currentHum <= 68 ? '✓ On track' : '⚠ Monitor closely'}
+              </div>
+            )}
           </div>
         </Card>
 
@@ -91,28 +110,25 @@ export default function CuringAnalyticsPage() {
           <CardHeader><CardTitle>Capping Status</CardTitle></CardHeader>
           <div className="space-y-2">
             <div className="text-2xl font-display font-bold text-sage-600">
-              {curingPct >= 80 ? '✓ Partial' : '⏳ Progressing'}
+              {curingPct === null ? '—' : curingPct >= 80 ? '✓ Partial' : '⏳ Progressing'}
             </div>
-            <div className="text-xs text-gray-400">Estimated harvest in {curingPct >= 90 ? '3–5' : curingPct >= 70 ? '7–10' : '14+'} days</div>
+            <div className="text-xs text-gray-400">
+              {curingPct === null
+                ? 'No estimate without telemetry'
+                : `Estimated harvest in ${curingPct >= 90 ? '3–5' : curingPct >= 70 ? '7–10' : '14+'} days`}
+            </div>
           </div>
         </Card>
       </div>
 
       {/* AI Insight */}
-      {curingInsight && (
-        <div className={`border rounded-xl p-4 flex items-start gap-3 ${resultColor}`}>
-          <Brain size={20} className="shrink-0 mt-0.5" />
-          <div>
-            <div className="font-semibold text-sm mb-1">AI Curing Analysis · {Math.round(curingInsight.confidence * 100)}% confidence</div>
-            <p className="text-sm">{curingInsight.message}</p>
-            <div className="mt-2">
-              <Badge variant={curingInsight.severity === 'success' ? 'normal' : curingInsight.severity === 'warning' ? 'suspicious' : 'lab'}>
-                {curingInsight.result === 'Normal' ? 'NORMAL' : curingInsight.result === 'Possible Anomaly' ? 'POSSIBLE ANOMALY' : 'REQUIRES VERIFICATION'}
-              </Badge>
-            </div>
-          </div>
+      <div className="border rounded-xl p-4 flex items-start gap-3 bg-gray-50 border-gray-200 text-gray-600">
+        <Brain size={20} className="shrink-0 mt-0.5" />
+        <div>
+          <div className="font-semibold text-sm mb-1">AI Curing Analysis — pending migration</div>
+          <p className="text-sm">No validated model output is available. Curing values above are derived only from real sensor readings.</p>
         </div>
-      )}
+      </div>
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -180,14 +196,15 @@ export default function CuringAnalyticsPage() {
             <EmptyState title="No batches" />
           ) : (
             <div className="space-y-2">
-              {hiveBatches.map(b => (
-                <div key={b.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl text-sm">
-                  <span className="font-semibold text-gray-800">{b.batch_code}</span>
+              {hiveBatches.map(batch => (
+                <div key={batch.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-xl text-sm">
+                  <span className="flex items-center gap-2 font-semibold text-gray-800">
+                    {batch.batch_code}
+                    {batch.is_sample && <SampleDataBadge />}
+                  </span>
                   <div className="flex gap-2 items-center">
-                    <span className="text-gray-500">{b.harvest_weight} kg</span>
-                    <Badge variant={b.curing_status === 'complete' ? 'verified' : 'warning'}>
-                      {b.curing_status === 'complete' ? 'Complete' : 'Curing'}
-                    </Badge>
+                    <span className="text-gray-500">{formatOrDash(batch.total_quantity_kg, formatWeight)}</span>
+                    <Badge variant="warning">{statusLabel(batch.status)}</Badge>
                   </div>
                 </div>
               ))}

@@ -146,22 +146,6 @@
   }
 }
 
-/* Demo mode ribbon */
-.demo-ribbon {
-  position: fixed;
-  top: 0;
-  right: 0;
-  z-index: 9999;
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  color: white;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  padding: 4px 20px;
-  transform: rotate(45deg) translateX(20px) translateY(-10px);
-  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.4);
-}
-
 /* Hexagon pattern for hive visualization */
 .hex-grid {
   display: grid;

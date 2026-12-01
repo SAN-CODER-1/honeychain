@@ -1,17 +1,17 @@
 import React, { useState } from 'react'
 import { useHiveOpenings, useHives } from '@/hooks/useData'
-import { Card, CardHeader, CardTitle, Badge, Select, PageHeader, EmptyState } from '@/components/ui'
-import { formatDateTime, formatDate } from '@/lib/utils'
+import { Card, CardHeader, CardTitle, Badge, Select, PageHeader, EmptyState, ErrorBanner, Skeleton } from '@/components/ui'
+import { formatDate } from '@/lib/utils'
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip as ReTooltip, CartesianGrid,
 } from 'recharts'
 import { DoorOpen, Clock, Calendar, Brain } from 'lucide-react'
 
 export default function OpeningHistoryPage() {
-  const { data: hives } = useHives()
+  const { data: hives, error: hivesError } = useHives()
   const [selectedHive, setSelectedHive] = useState('')
   const hiveId = selectedHive || undefined
-  const { data: openings } = useHiveOpenings(hiveId)
+  const { data: openings, loading, error } = useHiveOpenings(hiveId)
 
   // KPIs
   const now = new Date()
@@ -37,14 +37,12 @@ export default function OpeningHistoryPage() {
     days14.push({ date: dateStr, count })
   }
 
-  // Frequency AI insight
-  const hive = hives.find(h => h.id === hiveId) ?? hives[0]
-  const weeklyAvg = week.length
-  const highFrequency = weeklyAvg > 3
-
   return (
     <div className="space-y-6">
       <PageHeader title="Hive Opening History" description="Monitor inspection frequency and patterns" />
+
+      {hivesError && <ErrorBanner message={hivesError} />}
+      {error && <ErrorBanner message={error} />}
 
       <div className="flex items-center gap-3">
         <Select value={selectedHive} onChange={e => setSelectedHive(e.target.value)}>
@@ -54,32 +52,35 @@ export default function OpeningHistoryPage() {
       </div>
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {[
-          { label: "Today's Openings",  value: today.length,              icon: <DoorOpen size={18} />,  color: 'text-honey-600 bg-honey-50' },
-          { label: 'This Week',          value: week.length,               icon: <Calendar size={18} />,  color: 'text-sky-600 bg-sky-50' },
-          { label: 'This Month',         value: month.length,              icon: <Calendar size={18} />,  color: 'text-sage-600 bg-sage-50' },
-          { label: 'Avg Duration',       value: avgDuration.toFixed(0) + ' min', icon: <Clock size={18} />, color: 'text-purple-600 bg-purple-50' },
-        ].map(k => (
-          <Card key={k.label} className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-gray-400">{k.label}</span>
-              <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${k.color}`}>{k.icon}</div>
-            </div>
-            <div className="text-2xl font-display font-bold text-gray-900">{k.value}</div>
-          </Card>
-        ))}
-      </div>
+      {loading ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          {[...Array(4)].map((_, i) => <Skeleton key={i} className="h-28" />)}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          {[
+            { label: "Today's Openings",  value: today.length,              icon: <DoorOpen size={18} />,  color: 'text-honey-600 bg-honey-50' },
+            { label: 'This Week',          value: week.length,               icon: <Calendar size={18} />,  color: 'text-sky-600 bg-sky-50' },
+            { label: 'This Month',         value: month.length,              icon: <Calendar size={18} />,  color: 'text-sage-600 bg-sage-50' },
+            { label: 'Avg Duration',       value: avgDuration.toFixed(0) + ' min', icon: <Clock size={18} />, color: 'text-purple-600 bg-purple-50' },
+          ].map(k => (
+            <Card key={k.label} className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-gray-400">{k.label}</span>
+                <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${k.color}`}>{k.icon}</div>
+              </div>
+              <div className="text-2xl font-display font-bold text-gray-900">{k.value}</div>
+            </Card>
+          ))}
+        </div>
+      )}
 
-      {/* AI Insight */}
-      <div className={`border rounded-xl p-4 flex items-start gap-3 ${highFrequency ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-sage-50 border-sage-200 text-sage-700'}`}>
+      {/* No validated model output is available for opening-frequency advice. */}
+      <div className="border rounded-xl p-4 flex items-start gap-3 bg-gray-50 border-gray-200 text-gray-600">
         <Brain size={20} className="shrink-0 mt-0.5" />
         <div>
-          <div className="font-semibold text-sm mb-1">AI Opening Frequency Analysis</div>
-          {highFrequency
-            ? <p className="text-sm">Opening frequency is 35% higher than this hive's baseline. Frequent inspections can stress the colony. Consider spacing inspections by at least 7–10 days.</p>
-            : <p className="text-sm">Opening frequency is within the normal range. Inspection pattern is not causing undue stress to the colony.</p>
-          }
+          <div className="font-semibold text-sm mb-1">AI Opening Frequency Analysis — pending migration</div>
+          <p className="text-sm">No validated model output is available. Opening counts below are raw records only.</p>
         </div>
       </div>
 
@@ -88,15 +89,17 @@ export default function OpeningHistoryPage() {
         <CardHeader>
           <CardTitle>Opening Frequency (Last 14 Days)</CardTitle>
         </CardHeader>
-        <ResponsiveContainer width="100%" height={200}>
-          <BarChart data={days14} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-            <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-            <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
-            <ReTooltip contentStyle={{ fontSize: 12, borderRadius: 12 }} formatter={(v: unknown) => [String(v ?? ''), 'Openings']} />
-            <Bar dataKey="count" fill="#f59e0b" radius={[6, 6, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
+        {loading ? <Skeleton className="h-[200px]" /> : (
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={days14} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+              <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+              <YAxis tick={{ fontSize: 10 }} allowDecimals={false} />
+              <ReTooltip contentStyle={{ fontSize: 12, borderRadius: 12 }} formatter={(v: unknown) => [String(v ?? ''), 'Openings']} />
+              <Bar dataKey="count" fill="#f59e0b" radius={[6, 6, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
       </Card>
 
       {/* Table */}
@@ -104,7 +107,9 @@ export default function OpeningHistoryPage() {
         <div className="px-6 py-4 border-b border-gray-100">
           <h3 className="font-display font-semibold text-gray-800">Opening Log</h3>
         </div>
-        {openings.length === 0 ? (
+        {loading ? (
+          <div className="p-6"><Skeleton className="h-48" /></div>
+        ) : openings.length === 0 ? (
           <div className="p-6"><EmptyState icon={<DoorOpen size={40} />} title="No openings recorded" /></div>
         ) : (
           <div className="overflow-x-auto">

@@ -90,7 +90,10 @@ export interface Hive {
   status: 'healthy' | 'warning' | 'critical' | 'inactive'
   installed_at: string
   created_at: string
+  is_sample?: boolean
   apiary?: Apiary
+  device_status?: string | null
+  last_seen_at?: string | null
 }
 
 export interface SensorReading {
