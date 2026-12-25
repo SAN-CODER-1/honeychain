@@ -18,6 +18,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.honeychain.cache.CacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -46,11 +48,19 @@ public class DeviceProvisioningService {
     private final JdbcClient jdbc;
     private final DeviceAuthService deviceAuth;
     private final DeviceEventService events;
+    private final CacheService cache;
 
     public DeviceProvisioningService(JdbcClient jdbc, DeviceAuthService deviceAuth, DeviceEventService events) {
+        this(jdbc, deviceAuth, events, CacheService.disabled());
+    }
+
+    @Autowired
+    public DeviceProvisioningService(JdbcClient jdbc, DeviceAuthService deviceAuth, DeviceEventService events,
+                                     CacheService cache) {
         this.jdbc = jdbc;
         this.deviceAuth = deviceAuth;
         this.events = events;
+        this.cache = cache;
     }
 
     @Transactional
@@ -288,6 +298,7 @@ public class DeviceProvisioningService {
                 .param("uid", uid)
                 .update();
 
+        cache.bump(userId.toString());
         return new ClaimResponse(
                 "assigned", uid, hiveName, "Sensor connected. Waiting for its first reading.");
     }
@@ -406,6 +417,9 @@ public class DeviceProvisioningService {
                 .param("uid", uid)
                 .update();
 
+        if (session.get("claimed_by") != null) {
+            cache.bump(session.get("claimed_by").toString());
+        }
         return new StatusResponse("provisioned", uid, token, null,
                 "Store this token securely. It will not be shown again.");
     }
@@ -476,6 +490,7 @@ public class DeviceProvisioningService {
     public RevokeResponse revoke(UUID deviceId, UUID userId) {
         requireOwnedDevice(deviceId, userId);
         revokeOwnedDevice(deviceId);
+        cache.bump(userId.toString());
         return new RevokeResponse("revoked", "Sensor access has been revoked.");
     }
 
@@ -501,6 +516,7 @@ public class DeviceProvisioningService {
                 .param("id", deviceId).update();
         events.record(deviceId, null, null, "DEVICE_REMOVED", "dashboard", "warning",
                 "Device was removed from dashboard and credentials revoked.", java.util.Map.of("device_id", deviceId.toString()));
+        cache.bump(userId.toString());
     }
 
     private void revokeOwnedDevice(UUID deviceId) {

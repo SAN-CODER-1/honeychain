@@ -1,13 +1,17 @@
 package com.honeychain.apiary;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.honeychain.apiary.ApiaryDtos.Apiary;
 import com.honeychain.apiary.ApiaryDtos.UpsertRequest;
+import com.honeychain.cache.CacheService;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,34 +39,48 @@ public class ApiaryService {
             instant(rs, "updated_at")
     );
 
+    private static final Duration LIST_TTL = Duration.ofSeconds(60);
+    private static final Duration DETAIL_TTL = Duration.ofSeconds(60);
+
     private final JdbcClient jdbc;
+    private final CacheService cache;
 
     public ApiaryService(JdbcClient jdbc) {
+        this(jdbc, CacheService.disabled());
+    }
+
+    @Autowired
+    public ApiaryService(JdbcClient jdbc, CacheService cache) {
         this.jdbc = jdbc;
+        this.cache = cache;
     }
 
     public List<Apiary> list(UUID userId) {
-        return jdbc.sql("""
-                SELECT id, name, description, location, address, city, state, country,
-                       latitude, longitude, created_by, created_at, updated_at
-                FROM public.apiaries
-                WHERE created_by = :uid
-                ORDER BY created_at DESC, name
-                """)
-                .param("uid", userId)
-                .query(MAPPER).list();
+        return cache.getOrLoad(userId.toString(), "apiaries:list", LIST_TTL,
+                new TypeReference<List<Apiary>>() {},
+                () -> jdbc.sql("""
+                        SELECT id, name, description, location, address, city, state, country,
+                               latitude, longitude, created_by, created_at, updated_at
+                        FROM public.apiaries
+                        WHERE created_by = :uid
+                        ORDER BY created_at DESC, name
+                        """)
+                        .param("uid", userId)
+                        .query(MAPPER).list());
     }
 
     public Apiary get(UUID id, UUID userId) {
-        return jdbc.sql("""
-                SELECT id, name, description, location, address, city, state, country,
-                       latitude, longitude, created_by, created_at, updated_at
-                FROM public.apiaries
-                WHERE id = :id AND created_by = :uid
-                """)
-                .param("id", id).param("uid", userId)
-                .query(MAPPER).list().stream().findFirst()
-                .orElseThrow(ApiaryService::notFound);
+        return cache.getOrLoad(userId.toString(), "apiaries:" + id, DETAIL_TTL,
+                new TypeReference<Apiary>() {},
+                () -> jdbc.sql("""
+                        SELECT id, name, description, location, address, city, state, country,
+                               latitude, longitude, created_by, created_at, updated_at
+                        FROM public.apiaries
+                        WHERE id = :id AND created_by = :uid
+                        """)
+                        .param("id", id).param("uid", userId)
+                        .query(MAPPER).list().stream().findFirst()
+                        .orElseThrow(ApiaryService::notFound));
     }
 
     @Transactional
@@ -85,6 +103,7 @@ public class ApiaryService {
                 .param("longitude", req.longitude())
                 .param("uid", userId)
                 .query(UUID.class).single();
+        cache.bump(userId.toString());
         return get(id, userId);
     }
 
@@ -116,6 +135,7 @@ public class ApiaryService {
                 .param("longitude", req.longitude())
                 .update();
         if (updated == 0) throw notFound();
+        cache.bump(userId.toString());
         return get(id, userId);
     }
 

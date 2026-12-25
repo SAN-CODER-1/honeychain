@@ -1,5 +1,7 @@
 package com.honeychain.harvest;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.honeychain.cache.CacheService;
 import com.honeychain.harvest.HarvestDtos.StartRequest;
 import com.honeychain.harvest.HarvestGoalDtos.BaselineResetRequest;
 import com.honeychain.harvest.HarvestGoalDtos.GoalDto;
@@ -10,11 +12,13 @@ import com.honeychain.harvest.HarvestGoalDtos.StartHarvestResponse;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -158,14 +162,26 @@ public class HarvestGoalService {
 
     private final JdbcClient jdbc;
     private final HarvestService harvestService;
+    private final CacheService cache;
 
     public HarvestGoalService(JdbcClient jdbc, HarvestService harvestService) {
+        this(jdbc, harvestService, CacheService.disabled());
+    }
+
+    @Autowired
+    public HarvestGoalService(JdbcClient jdbc, HarvestService harvestService, CacheService cache) {
         this.jdbc = jdbc;
         this.harvestService = harvestService;
+        this.cache = cache;
     }
 
     /** Recomputes progress and records 95%/100% notifications idempotently. */
     public ProgressResponse progress(UUID hiveId, String uid) {
+        return cache.getOrLoad(uid, "harvest-goals:" + hiveId, Duration.ofSeconds(5),
+                new TypeReference<ProgressResponse>() {}, () -> loadProgress(hiveId, uid));
+    }
+
+    private ProgressResponse loadProgress(UUID hiveId, String uid) {
         requireOwnedHive(hiveId, uid);
         Map<String, Object> goalRow = activeGoal(hiveId, uid);
         if (goalRow == null) {
@@ -273,6 +289,7 @@ public class HarvestGoalService {
                     .update();
         }
         clearNotifications(goalId, hiveId, uid);
+        cache.bump(uid);
         return progress(hiveId, uid);
     }
 
@@ -332,6 +349,7 @@ public class HarvestGoalService {
                     .query(UUID.class).single();
         }
         clearNotifications(goalId, hiveId, uid);
+        cache.bump(uid);
         return progress(hiveId, uid);
     }
 
@@ -386,6 +404,7 @@ public class HarvestGoalService {
                 .param("w", goal.smoothedWeightKg()).param("e", goal.estimatedIncreaseKg())
                 .param("t", goal.targetKg()).param("s", sessionId)
                 .update();
+        cache.bump(uid);
 
         return new StartHarvestResponse(
                 sessionId, hiveId, goal.id(), goal.targetKg(), goal.baselineKg(),

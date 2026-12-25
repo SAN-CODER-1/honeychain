@@ -2,10 +2,12 @@ package com.honeychain.batch;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.honeychain.cache.CacheService;
 import com.honeychain.common.DeviceAuthService;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -22,10 +24,17 @@ public class BlockchainService {
 
     private final JdbcClient jdbc;
     private final ObjectMapper canonical;
+    private final CacheService cache;
 
     public BlockchainService(JdbcClient jdbc, ObjectMapper mapper) {
+        this(jdbc, mapper, CacheService.disabled());
+    }
+
+    @Autowired
+    public BlockchainService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache) {
         this.jdbc = jdbc;
         this.canonical = mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        this.cache = cache;
     }
 
     @Transactional
@@ -104,6 +113,8 @@ public class BlockchainService {
                 .param("h", hash)
                 .param("u", userId).update();
 
+        cache.bump(userId);
+        cache.bump("public");
         return Map.of("blockchain_record_id", recordId, "data_hash", hash, "snapshot_version", version);
     }
 }

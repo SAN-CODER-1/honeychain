@@ -106,92 +106,30 @@ async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: strin
   return await response.json() as T
 }
 
-// Short-lived GET cache with in-flight deduplication. Several components mount
-// hooks that request the same endpoint at the same time; sharing the promise
-// prevents duplicate requests without keeping data stale for long.
-const GET_CACHE_TTL_MS = 5000
-const getCache = new Map<string, { expiresAt: number; promise: Promise<unknown> }>()
-
-function cacheKey(path: string, params?: QueryParams): string {
-  if (!params) return path
-  const query = Object.entries(params)
-    .filter(([, value]) => value !== null && value !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
-    .join('&')
-  return query ? `${path}?${query}` : path
-}
-
-export function invalidateCache(pathPrefix?: string): void {
-  if (!pathPrefix) {
-    getCache.clear()
-    return
-  }
-  for (const key of [...getCache.keys()]) {
-    if (key.startsWith(pathPrefix)) getCache.delete(key)
-  }
-}
-
 /**
  * The only browser REST client for the Spring Boot API. It reads the Supabase
  * session (never a service-role key) and sends it as a bearer token.
+ *
+ * Server-state caching and request deduplication live in TanStack Query
+ * (see lib/queryClient.ts); this layer only handles transport, auth, timeouts,
+ * typed errors, and offline detection.
  */
 export function get<T>(path: string, params?: QueryParams): Promise<T> {
-  const key = cacheKey(path, params)
-  const now = Date.now()
-  const cached = getCache.get(key)
-  if (cached && cached.expiresAt > now) return cached.promise as Promise<T>
-
-  const promise = request<T>('GET', path, { params }).catch(err => {
-    getCache.delete(key)
-    throw err
-  })
-  getCache.set(key, { expiresAt: now + GET_CACHE_TTL_MS, promise })
-  return promise
-}
-
-function invalidateForMutation(path: string): void {
-  const segments = path.split('?')[0].split('/').filter(Boolean)
-  const apiIndex = segments.indexOf('api')
-  const resource = apiIndex >= 0 && segments[apiIndex + 1]
-    ? `/api/${segments[apiIndex + 1]}`
-    : null
-
-  // Non-API or unrecognised paths keep the conservative full clear.
-  if (!resource) {
-    invalidateCache()
-    return
-  }
-
-  const prefixes = new Set<string>([resource])
-  // Harvest/batch mutations also affect hive summaries, weights, and goals.
-  if (resource === '/api/harvest-sessions' || resource === '/api/batches' || resource === '/api/harvests') {
-    prefixes.add('/api/hives')
-  }
-  prefixes.forEach(prefix => invalidateCache(prefix))
+  return request<T>('GET', path, { params })
 }
 
 /** Authorized create/action calls. Secrets are never sent by browser code. */
 export function post<T>(path: string, body: unknown): Promise<T> {
-  return request<T>('POST', path, { body }).then(result => {
-    invalidateForMutation(path)
-    return result
-  })
+  return request<T>('POST', path, { body })
 }
 
 /** Authorized profile updates only; callers must not send role/id/email. */
 export function put<T>(path: string, body: unknown): Promise<T> {
-  return request<T>('PUT', path, { body }).then(result => {
-    invalidateForMutation(path)
-    return result
-  })
+  return request<T>('PUT', path, { body })
 }
 
 export function del<T>(path: string): Promise<T> {
-  return request<T>('DELETE', path).then(result => {
-    invalidateForMutation(path)
-    return result
-  })
+  return request<T>('DELETE', path)
 }
 
 export function errorMessage(err: unknown): string {

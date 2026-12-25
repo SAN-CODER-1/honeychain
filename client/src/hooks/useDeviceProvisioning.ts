@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import * as apiClient from '@/lib/apiClient'
+import { queryClient } from '@/lib/queryClient'
+import { queryKeys } from '@/lib/queryKeys'
 import type {
   ClaimDeviceRequest,
   ClaimDeviceResponse,
@@ -11,44 +14,39 @@ import type {
  * Farmer-facing device discovery only. The API never returns sessions,
  * credential hashes, internal UUIDs, or endpoints to this layer.
  */
+const EMPTY_DISCOVERED: DiscoveredDeviceDto[] = []
+
 export function useDiscoveredDevices() {
-  const [data, setData] = useState<DiscoveredDeviceDto[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
-  const loadedOnce = useRef(false)
+  const query = useQuery({
+    queryKey: queryKeys.discoveredDevices(),
+    staleTime: 10_000,
+    // A newly bootstrapped sensor should appear without a manual page reload.
+    refetchInterval: 10_000,
+    queryFn: async () => {
+      const response = await apiClient.get<DiscoveredDevicesResponse>(
+        '/api/device-provisioning/discovered',
+      )
+      return response.devices ?? []
+    },
+  })
 
-  const reload = useCallback(() => setReloadKey(key => key + 1), [])
-
-  // A newly bootstrapped sensor should appear without a manual page reload.
-  useEffect(() => {
-    const timer = window.setInterval(() => setReloadKey(key => key + 1), 10000)
-    return () => window.clearInterval(timer)
+  const reload = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.discoveredDevices() })
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    // Keep existing cards visible during background refresh; only the first
-    // load shows the skeleton.
-    if (!loadedOnce.current) setLoading(true)
-    setError(null)
-
-    apiClient.get<DiscoveredDevicesResponse>('/api/device-provisioning/discovered')
-      .then(response => { if (!cancelled) setData(response.devices ?? []) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => {
-        if (!cancelled) {
-          loadedOnce.current = true
-          setLoading(false)
-        }
-      })
-
-    return () => { cancelled = true }
-  }, [reloadKey])
-
-  return { data, loading, error, reload }
+  return {
+    data: query.data ?? EMPTY_DISCOVERED,
+    loading: query.isPending,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+    reload,
+  }
 }
 
 export function claimDevice(request: ClaimDeviceRequest): Promise<ClaimDeviceResponse> {
   return apiClient.post<ClaimDeviceResponse>('/api/device-provisioning/claim', request)
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.discoveredDevices() })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      return result
+    })
 }

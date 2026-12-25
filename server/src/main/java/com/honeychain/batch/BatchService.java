@@ -1,7 +1,9 @@
 package com.honeychain.batch;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.honeychain.cache.CacheService;
 import com.honeychain.batch.BatchDtos.BatchBlockchain;
 import com.honeychain.batch.BatchDtos.BatchDetail;
 import com.honeychain.batch.BatchDtos.BatchEvent;
@@ -13,6 +15,7 @@ import com.honeychain.common.DeviceAuthService;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -21,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -147,22 +151,41 @@ public class BatchService {
             LIMIT 1
             """;
 
+    private static final Duration CACHE_TTL = Duration.ofSeconds(30);
+
     private final JdbcClient jdbc;
     private final ObjectMapper canonical;
+    private final CacheService cache;
 
     public BatchService(JdbcClient jdbc, ObjectMapper mapper) {
+        this(jdbc, mapper, CacheService.disabled());
+    }
+
+    @Autowired
+    public BatchService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache) {
         this.jdbc = jdbc;
         this.canonical = mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        this.cache = cache;
     }
 
     public BatchList list(String uid) {
-        List<BatchSummary> batches = jdbc.sql(LIST_SQL)
-                .param("uid", uid)
-                .query((rs, rowNum) -> summary(rs)).list();
-        return new BatchList(batches);
+        return cache.getOrLoad(uid, "batches:list", CACHE_TTL,
+                new TypeReference<BatchList>() {},
+                () -> {
+                    List<BatchSummary> batches = jdbc.sql(LIST_SQL)
+                            .param("uid", uid)
+                            .query((rs, rowNum) -> summary(rs)).list();
+                    return new BatchList(batches);
+                });
     }
 
     public BatchDetail get(UUID id, String uid) {
+        return cache.getOrLoad(uid, "batches:" + id, CACHE_TTL,
+                new TypeReference<BatchDetail>() {},
+                () -> loadDetail(id, uid));
+    }
+
+    private BatchDetail loadDetail(UUID id, String uid) {
         BatchSummary summary = jdbc.sql(DETAIL_SQL)
                 .param("id", id)
                 .param("uid", uid)

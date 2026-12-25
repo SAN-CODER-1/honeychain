@@ -10,6 +10,11 @@ spring:
     password: '${DB_PASSWORD}'
     hikari:
       maximum-pool-size: 10
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+      connect-timeout: 800ms
+      timeout: 800ms
   jackson:
     property-naming-strategy: SNAKE_CASE   # ESP32/dashboard send snake_case like the DB columns
   security:
@@ -29,3 +34,6 @@ honeychain:
   # pg_cron (Module 25 in the SQL file) already aggregates every minute.
   # Turn this on only if you did NOT enable pg_cron.
   aggregation-fallback-enabled: false
+  cache:
+    # Redis read-through cache with automatic DB fallback when Redis is unavailable.
+    enabled: ${CACHE_ENABLED:true}

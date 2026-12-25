@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { errorMessage, get, put } from '@/lib/apiClient'
+import { queryClient } from '@/lib/queryClient'
+import { queryKeys } from '@/lib/queryKeys'
 import type { ProfileUpdate, UserProfile } from '@/types/profile'
 
 /** Typed profile API calls. All requests go through the shared REST client. */
@@ -8,30 +11,29 @@ export function fetchProfile(): Promise<UserProfile> {
 }
 
 export function updateProfile(update: ProfileUpdate): Promise<UserProfile> {
-  return put<UserProfile>('/api/me', update)
+  return put<UserProfile>('/api/me', update).then(result => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.profile() })
+    return result
+  })
 }
 
 export function useProfile() {
-  const [data, setData] = useState<UserProfile | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-
-    fetchProfile()
-      .then(profile => { if (!cancelled) setData(profile) })
-      .catch(err => { if (!cancelled) setError(errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [])
+  const query = useQuery({
+    queryKey: queryKeys.profile(),
+    staleTime: 60_000,
+    queryFn: fetchProfile,
+  })
 
   const refetch = useCallback(async () => {
-    const profile = await fetchProfile()
-    setData(profile)
-    return profile
-  }, [])
+    const result = await query.refetch()
+    if (result.error) throw result.error
+    return result.data as UserProfile
+  }, [query])
 
-  return { data, loading, error, refetch }
+  return {
+    data: query.data ?? null,
+    loading: query.isPending,
+    error: query.error ? errorMessage(query.error) : null,
+    refetch,
+  }
 }

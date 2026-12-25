@@ -1,7 +1,10 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabase'
 import { useApiary } from '@/contexts/ApiaryContext'
 import * as apiClient from '@/lib/apiClient'
+import { queryClient } from '@/lib/queryClient'
+import { queryKeys } from '@/lib/queryKeys'
 import type {
   Apiary, Hive, SensorReading, HiveOpening, AIInsight,
 } from '@/lib/supabase'
@@ -36,11 +39,34 @@ export function readingSourceLabel(source?: string | null): string {
 
 export const AI_MODULE_PENDING_MESSAGE = 'AI insights are pending migration to the live schema.'
 
+// Stable empty references keep hook outputs referentially stable while loading;
+// effects that depend on hook data must not rerun on every render.
+const EMPTY_APIARIES: Apiary[] = []
+const EMPTY_HIVES: Hive[] = []
+const EMPTY_OPENINGS: HiveOpening[] = []
+const EMPTY_READINGS: LiveReading[] = []
+const EMPTY_OBSERVATIONS: HiveObservationDto[] = []
+const EMPTY_BATCHES: BatchSummaryDto[] = []
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /** Never send non-UUID route parameters to the REST API. */
 function isUuid(value?: string): value is string {
   return Boolean(value && UUID_PATTERN.test(value))
+}
+
+function fetchHiveDto(hiveId: string): Promise<HiveDto> {
+  return apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
+}
+
+function invalidateHive(hiveId?: string): Promise<void> {
+  const tasks: Promise<void>[] = [queryClient.invalidateQueries({ queryKey: queryKeys.hives() })]
+  if (hiveId) tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.hive(hiveId) }))
+  return Promise.all(tasks).then(() => undefined)
+}
+
+function refetchActive(query: { refetch: () => Promise<unknown> }): void {
+  void query.refetch()
 }
 
 function toUiHive(dto: HiveDto): Hive {
@@ -97,275 +123,189 @@ function toUiOpening(dto: HiveOpeningDto): HiveOpening {
 
 // ─── Apiaries ─────────────────────────────────────────────────────────────────
 export function useApiaries() {
-  const [data, setData] = useState<Apiary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const query = useQuery({
+    queryKey: queryKeys.apiaries(),
+    staleTime: 60_000,
+    queryFn: async () => {
+      // Ownership-scoped apiary list, including apiaries that do not have a hive yet.
+      const response = await apiClient.get<ApiariesResponse>('/api/apiaries')
+      return response.apiaries.map(apiary => ({
+        id: apiary.id,
+        name: apiary.name,
+        location: apiary.location ?? '',
+        description: apiary.description ?? '',
+        created_at: apiary.created_at ?? '',
+      }))
+    },
+  })
 
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-
-    // Ownership-scoped apiary list, including apiaries that do not have a hive yet.
-    apiClient.get<ApiariesResponse>('/api/apiaries')
-      .then(response => {
-        if (cancelled) return
-        setData(response.apiaries.map(apiary => ({
-          id: apiary.id,
-          name: apiary.name,
-          location: apiary.location ?? '',
-          description: apiary.description ?? '',
-          created_at: apiary.created_at ?? '',
-        })))
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [])
-
-  return { data, loading, error }
+  return {
+    data: query.data ?? EMPTY_APIARIES,
+    loading: query.isPending,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+  }
 }
 
 // ─── Hives ────────────────────────────────────────────────────────────────────
 export function useHives() {
   const { selectedApiaryId } = useApiary()
-  const [data, setData] = useState<Hive[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
+  const query = useQuery({
+    queryKey: queryKeys.hives(),
+    staleTime: 15_000,
+    queryFn: async () => {
+      const response = await apiClient.get<HivesResponse>('/api/hives')
+      return response.hives.map(toUiHive)
+    },
+  })
 
-  useEffect(() => {
-    let cancelled = false
-
-    setLoading(true)
-    setError(null)
-    setData([])
-    apiClient.get<HivesResponse>('/api/hives')
-      .then(response => {
-        if (cancelled) return
-        const mapped = response.hives.map(toUiHive)
-        setData(selectedApiaryId ? mapped.filter(hive => hive.apiary_id === selectedApiaryId) : mapped)
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [selectedApiaryId, reloadKey])
+  const all = query.data ?? EMPTY_HIVES
+  const data = useMemo(
+    () => (selectedApiaryId ? all.filter(hive => hive.apiary_id === selectedApiaryId) : all),
+    [all, selectedApiaryId],
+  )
 
   return {
     data,
-    loading,
-    error,
-    reload: () => {
-      apiClient.invalidateCache('/api/hives')
-      setReloadKey(key => key + 1)
-    },
+    loading: query.isPending,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+    reload: () => refetchActive(query),
   }
 }
 
 // ??? Single Hive (polls so device connectivity/status stays fresh) ??????????
 export function useHive(hiveId: string | undefined, options?: { refreshMs?: number }) {
-  const [data, setData] = useState<Hive | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [refreshKey, setRefreshKey] = useState(0)
+  const valid = Boolean(hiveId && isUuid(hiveId))
   const refreshMs = options?.refreshMs ?? 0
+  const query = useQuery({
+    queryKey: queryKeys.hive(hiveId),
+    queryFn: () => fetchHiveDto(hiveId!),
+    enabled: valid,
+    staleTime: 15_000,
+    refetchInterval: valid && refreshMs > 0 ? refreshMs : false,
+    select: toUiHive,
+  })
 
-  useEffect(() => {
-    let cancelled = false
-    let inFlight = false
-
-    if (!hiveId || !isUuid(hiveId)) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    const load = (showLoading: boolean) => {
-      if (inFlight) return
-      inFlight = true
-      if (showLoading) setLoading(true)
-      setError(null)
-      apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
-        .then(response => { if (!cancelled) setData(toUiHive(response)) })
-        .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-        .finally(() => { inFlight = false; if (!cancelled) setLoading(false) })
-    }
-
-    load(true)
-    const timer = refreshMs > 0 ? window.setInterval(() => load(false), refreshMs) : null
-    return () => { cancelled = true; if (timer) window.clearInterval(timer) }
-  }, [hiveId, refreshKey, refreshMs])
-
-  return { data, loading, error, reload: () => setRefreshKey(k => k + 1) }
+  return {
+    data: valid ? (query.data ?? null) : null,
+    loading: valid ? query.isPending : false,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+    reload: () => refetchActive(query),
+  }
 }
 
 // ??? Latest Sensor Reading (polls so latest reading/status stays fresh) ?????
 export function useLatestReading(hiveId: string | undefined, options?: { refreshMs?: number }) {
-  const [data, setData] = useState<LiveReading | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [refreshKey, setRefreshKey] = useState(0)
+  const valid = Boolean(hiveId && isUuid(hiveId))
   const refreshMs = options?.refreshMs ?? 0
+  const selectReading = useCallback(
+    (response: HiveDto) =>
+      response.latest_reading ? toLiveReading(response.latest_reading, hiveId!) : null,
+    [hiveId],
+  )
+  // Shares the raw hive request/cache with useHive to avoid duplicate requests.
+  const query = useQuery({
+    queryKey: queryKeys.hive(hiveId),
+    queryFn: () => fetchHiveDto(hiveId!),
+    enabled: valid,
+    staleTime: 5_000,
+    refetchInterval: valid && refreshMs > 0 ? refreshMs : false,
+    select: selectReading,
+  })
 
-  useEffect(() => {
-    let cancelled = false
-    let inFlight = false
-
-    if (!hiveId || !isUuid(hiveId)) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    const load = (showLoading: boolean) => {
-      if (inFlight) return
-      inFlight = true
-      if (showLoading) setLoading(true)
-      setError(null)
-      apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
-        .then(response => {
-          if (cancelled) return
-          setData(response.latest_reading ? toLiveReading(response.latest_reading, hiveId) : null)
-        })
-        .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-        .finally(() => { inFlight = false; if (!cancelled) setLoading(false) })
-    }
-
-    load(true)
-    const timer = refreshMs > 0 ? window.setInterval(() => load(false), refreshMs) : null
-    return () => { cancelled = true; if (timer) window.clearInterval(timer) }
-  }, [hiveId, refreshKey, refreshMs])
-
-  return { data, loading, error, reload: () => setRefreshKey(k => k + 1) }
+  return {
+    data: valid ? (query.data ?? null) : null,
+    loading: valid ? query.isPending : false,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+    reload: () => refetchActive(query),
+  }
 }
 
 export function recalibrateHiveWeight(hiveId: string, weightKg: number, reason?: string) {
   return apiClient.post<HiveWeightStateDto>(
     `/api/hives/${encodeURIComponent(hiveId)}/weight/recalibrate`,
     { weight_kg: weightKg, reason: reason ?? null },
-  )
+  ).then(result => {
+    void invalidateHive(hiveId)
+    return result
+  })
 }
 
 export function useHiveWeight(hiveId: string | undefined) {
-  const [data, setData] = useState<HiveWeightStateDto | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [refreshKey, setRefreshKey] = useState(0)
+  const valid = Boolean(hiveId && isUuid(hiveId))
+  const query = useQuery({
+    queryKey: queryKeys.hiveWeight(hiveId),
+    queryFn: () => apiClient.get<HiveWeightStateDto>(`/api/hives/${encodeURIComponent(hiveId!)}/weight`),
+    enabled: valid,
+    staleTime: 5_000,
+  })
 
-  useEffect(() => {
-    let cancelled = false
-
-    if (!hiveId || !isUuid(hiveId)) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    setLoading(true)
-    setError(null)
-    apiClient.get<HiveWeightStateDto>(`/api/hives/${encodeURIComponent(hiveId)}/weight`)
-      .then(response => { if (!cancelled) setData(response) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [hiveId, refreshKey])
-
-  return { data, loading, error, reload: () => setRefreshKey(key => key + 1) }
+  return {
+    data: valid ? (query.data ?? null) : null,
+    loading: valid ? query.isPending : false,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+    reload: () => refetchActive(query),
+  }
 }
 
 export function useSensorReadings(hiveId: string | undefined, days: number) {
-  const [data, setData] = useState<LiveReading[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const valid = Boolean(hiveId && isUuid(hiveId))
+  const query = useQuery({
+    queryKey: queryKeys.hiveTelemetry(hiveId, days),
+    enabled: valid,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const cutoff = new Date()
+      cutoff.setDate(cutoff.getDate() - days)
+      // 144 ten-minute buckets per day; the API caps the range at 4320 points.
+      const limit = Math.min(4320, Math.max(1, Math.ceil(days * 144)))
+      const response = await apiClient.get<TelemetryResponse>(
+        `/api/hives/${encodeURIComponent(hiveId!)}/telemetry`,
+        { from: cutoff.toISOString(), to: new Date().toISOString(), limit },
+      )
+      return response.points.map(point => toLiveReading(point, hiveId!))
+    },
+  })
 
-  useEffect(() => {
-    let cancelled = false
-    const cutoff = new Date()
-    cutoff.setDate(cutoff.getDate() - days)
-
-    if (!hiveId || !isUuid(hiveId)) {
-      setData([])
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    setLoading(true)
-    setError(null)
-    // 144 ten-minute buckets per day; the API caps the range at 4320 points.
-    const limit = Math.min(4320, Math.max(1, Math.ceil(days * 144)))
-    apiClient.get<TelemetryResponse>(`/api/hives/${encodeURIComponent(hiveId)}/telemetry`, {
-      from: cutoff.toISOString(),
-      to: new Date().toISOString(),
-      limit,
-    })
-      .then(response => {
-        if (cancelled) return
-        setData(response.points.map(point => toLiveReading(point, hiveId)))
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [hiveId, days])
-
-  return { data, loading, error }
+  return {
+    data: valid ? (query.data ?? EMPTY_READINGS) : EMPTY_READINGS,
+    loading: valid ? query.isPending : false,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+  }
 }
 
 // ─── Hive Openings ────────────────────────────────────────────────────────────
 export function useHiveOpenings(hiveId?: string) {
-  const [data, setData] = useState<HiveOpening[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-
-    if (hiveId && !isUuid(hiveId)) {
-      setData([])
-      setError(null)
-      setLoading(false)
-      return
-    }
-
-    setLoading(true)
-    setError(null)
-
-    const fetchOpenings = async (): Promise<HiveOpening[]> => {
-      if (hiveId) {
-        const response = await apiClient.get<HiveOpeningsResponse>(
-          `/api/hives/${encodeURIComponent(hiveId)}/openings`,
-          { limit: 50 },
-        )
-        return response.openings.map(toUiOpening)
+  const valid = !hiveId || isUuid(hiveId)
+  const query = useQuery({
+    queryKey: queryKeys.hiveOpenings(hiveId),
+    enabled: valid,
+    staleTime: 60_000,
+    queryFn: async (): Promise<HiveOpening[]> => {
+      const fetchOpenings = async (): Promise<HiveOpening[]> => {
+        if (hiveId) {
+          const response = await apiClient.get<HiveOpeningsResponse>(
+            `/api/hives/${encodeURIComponent(hiveId)}/openings`,
+            { limit: 50 },
+          )
+          return response.openings.map(toUiOpening)
+        }
+        // The API exposes openings per hive only; "All Hives" combines those reads.
+        const hives = await apiClient.get<HivesResponse>('/api/hives')
+        const responses = await Promise.all(hives.hives.map(hive =>
+          apiClient.get<HiveOpeningsResponse>(`/api/hives/${encodeURIComponent(hive.id)}/openings`, { limit: 50 }),
+        ))
+        return responses.flatMap(response => response.openings.map(toUiOpening))
       }
+      const openings = await fetchOpenings()
+      return openings.sort((a, b) => new Date(b.opened_at).getTime() - new Date(a.opened_at).getTime())
+    },
+  })
 
-      // The API exposes openings per hive only; "All Hives" combines those reads.
-      const hives = await apiClient.get<HivesResponse>('/api/hives')
-      const responses = await Promise.all(hives.hives.map(hive =>
-        apiClient.get<HiveOpeningsResponse>(`/api/hives/${encodeURIComponent(hive.id)}/openings`, { limit: 50 }),
-      ))
-      return responses.flatMap(response => response.openings.map(toUiOpening))
-    }
-
-    fetchOpenings()
-      .then(openings => {
-        if (cancelled) return
-        setData(openings.sort((a, b) => new Date(b.opened_at).getTime() - new Date(a.opened_at).getTime()))
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [hiveId])
-
-  return { data, loading, error }
+  return {
+    data: valid ? (query.data ?? EMPTY_OPENINGS) : EMPTY_OPENINGS,
+    loading: valid ? query.isPending : false,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+  }
 }
 
 // ─── AI Insights ──────────────────────────────────────────────────────────────
@@ -378,276 +318,232 @@ export function useAIInsights(_hiveId?: string) {
 // ─── Advisory hive observations ───────────────────────────────────────────────
 export function useHiveObservations(hiveId?: string) {
   const valid = Boolean(hiveId && isUuid(hiveId))
-  const [data, setData] = useState<HiveObservationDto[]>([])
-  const [loading, setLoading] = useState(valid)
-  const [error, setError] = useState<string | null>(null)
+  const query = useQuery({
+    queryKey: queryKeys.hiveObservations(hiveId),
+    enabled: valid,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const response = await apiClient.get<HiveObservationsResponse>(
+        `/api/hives/${encodeURIComponent(hiveId!)}/observations`,
+      )
+      return [...(response.observations ?? [])].sort(
+        (a, b) => new Date(b.observed_at).getTime() - new Date(a.observed_at).getTime(),
+      )
+    },
+  })
 
-  useEffect(() => {
-    let cancelled = false
-
-    if (!valid) {
-      Promise.resolve().then(() => {
-        if (cancelled) return
-        setData([])
-        setError(hiveId ? 'Invalid hive ID.' : null)
-        setLoading(false)
-      })
-      return () => { cancelled = true }
-    }
-
-    apiClient.get<HiveObservationsResponse>(`/api/hives/${encodeURIComponent(hiveId!)}/observations`)
-      .then(response => {
-        if (cancelled) return
-        setData([...(response.observations ?? [])].sort(
-          (a, b) => new Date(b.observed_at).getTime() - new Date(a.observed_at).getTime(),
-        ))
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [hiveId, valid])
-
-  return { data, loading, error }
+  return {
+    data: valid ? (query.data ?? EMPTY_OBSERVATIONS) : EMPTY_OBSERVATIONS,
+    loading: valid ? query.isPending : false,
+    error: query.error
+      ? apiClient.errorMessage(query.error)
+      : (!valid && hiveId ? 'Invalid hive ID.' : null),
+  }
 }
 
 // ─── Honey batches ────────────────────────────────────────────────────────────
 export function createHive(body: CreateHiveRequest): Promise<HiveDto> {
-  return apiClient.post<HiveDto>('/api/hives', body)
+  return apiClient.post<HiveDto>('/api/hives', body).then(result => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.apiaries() })
+    return result
+  })
 }
 
 export function useBatches() {
-  const [data, setData] = useState<BatchSummaryDto[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const query = useQuery({
+    queryKey: queryKeys.batches(),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const response = await apiClient.get<BatchesResponse>('/api/batches')
+      return response.batches ?? []
+    },
+  })
 
-  useEffect(() => {
-    let cancelled = false
-
-    apiClient.get<BatchesResponse>('/api/batches')
-      .then(response => { if (!cancelled) setData(response.batches ?? []) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [])
-
-  return { data, loading, error }
+  return {
+    data: query.data ?? EMPTY_BATCHES,
+    loading: query.isPending,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+  }
 }
 
 export function useBatchDetail(batchId?: string) {
   const valid = Boolean(batchId && isUuid(batchId))
-  const [data, setData] = useState<BatchDetailDto | null>(null)
-  const [loading, setLoading] = useState(valid)
-  const [error, setError] = useState<string | null>(null)
+  const query = useQuery({
+    queryKey: queryKeys.batch(batchId),
+    enabled: valid,
+    staleTime: 30_000,
+    queryFn: async (): Promise<BatchDetailDto> => {
+      const response = await apiClient.get<BatchDetailDto>(
+        `/api/batches/${encodeURIComponent(batchId!)}`,
+      )
+      return {
+        ...response,
+        harvests: response.harvests ?? [],
+        events: response.events ?? [],
+        quality: {
+          screenings: response.quality?.screenings ?? [],
+          tests: response.quality?.tests ?? [],
+        },
+        blockchain: response.blockchain ?? null,
+      }
+    },
+  })
 
-  useEffect(() => {
-    let cancelled = false
-
-    if (!valid) {
-      Promise.resolve().then(() => {
-        if (cancelled) return
-        setData(null)
-        setError(batchId ? 'Invalid batch ID.' : null)
-        setLoading(false)
-      })
-      return () => { cancelled = true }
-    }
-
-    apiClient.get<BatchDetailDto>(`/api/batches/${encodeURIComponent(batchId!)}`)
-      .then(response => {
-        if (cancelled) return
-        setData({
-          ...response,
-          harvests: response.harvests ?? [],
-          events: response.events ?? [],
-          quality: {
-            screenings: response.quality?.screenings ?? [],
-            tests: response.quality?.tests ?? [],
-          },
-          blockchain: response.blockchain ?? null,
-        })
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [batchId, valid])
-
-  return { data, loading, error }
+  return {
+    data: valid ? (query.data ?? null) : null,
+    loading: valid ? query.isPending : false,
+    error: query.error
+      ? apiClient.errorMessage(query.error)
+      : (!valid && batchId ? 'Invalid batch ID.' : null),
+  }
 }
 
 /** Public verification reads only approved fields from an unauthenticated route. */
 export function usePublicVerification(batchCode?: string) {
   const code = batchCode?.trim()
-  const [data, setData] = useState<PublicVerificationDto | null>(null)
-  const [loading, setLoading] = useState(Boolean(code))
-  const [error, setError] = useState<string | null>(null)
+  const query = useQuery({
+    queryKey: queryKeys.publicVerification(code),
+    enabled: Boolean(code),
+    // Verification is freshness-sensitive: keep only a short in-memory cache.
+    staleTime: 15_000,
+    queryFn: () => apiClient.get<PublicVerificationDto>(
+      `/api/public/verify/${encodeURIComponent(code!)}`,
+    ),
+  })
 
-  useEffect(() => {
-    let cancelled = false
-
-    if (!code) {
-      Promise.resolve().then(() => {
-        if (cancelled) return
-        setData(null)
-        setError('Invalid verification code.')
-        setLoading(false)
-      })
-      return () => { cancelled = true }
-    }
-
-    apiClient.get<PublicVerificationDto>(`/api/public/verify/${encodeURIComponent(code)}`)
-      .then(response => { if (!cancelled) setData(response) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [code])
-
-  return { data, loading, error }
+  return {
+    data: code ? (query.data ?? null) : null,
+    loading: code ? query.isPending : false,
+    error: query.error
+      ? apiClient.errorMessage(query.error)
+      : (!code ? 'Invalid verification code.' : null),
+  }
 }
 
 // ─── Dashboard KPIs ───────────────────────────────────────────────────────────
 export function useDashboardKPIs() {
   const { selectedApiaryId } = useApiary()
-  const { data: hives } = useHives()
-  const [data, setData] = useState({
-    totalApiaries: 0,
-    totalHives: 0,
-    healthyHives: 0,
-    warningHives: 0,
-    criticalHives: 0,
+  const hivesQuery = useHives()
+  const summaryQuery = useQuery({
+    queryKey: queryKeys.hivesSummary(),
+    enabled: !selectedApiaryId,
+    staleTime: 10_000,
+    queryFn: () => apiClient.get<HiveSummaryDto>('/api/hives/summary'),
+  })
+
+  const scoped = selectedApiaryId
+    ? hivesQuery.data.filter(hive => hive.apiary_id === selectedApiaryId && !hive.is_sample)
+    : []
+  const summary = summaryQuery.data
+  const data = {
+    totalApiaries: selectedApiaryId ? 1 : (summary?.total_apiaries ?? 0),
+    totalHives: selectedApiaryId ? scoped.length : (summary?.total_hives ?? 0),
+    healthyHives: selectedApiaryId
+      ? scoped.filter(hive => hive.status === 'healthy').length
+      : (summary?.healthy_hives ?? 0),
+    warningHives: selectedApiaryId
+      ? scoped.filter(hive => hive.status === 'warning').length
+      : (summary?.warning_hives ?? 0),
+    criticalHives: selectedApiaryId
+      ? scoped.filter(hive => hive.status === 'critical').length
+      : (summary?.critical_hives ?? 0),
     activeBatches: 0,
     harvestReady: 0,
     verifiedBatches: 0,
-  })
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-
-    if (selectedApiaryId) {
-      const scoped = hives.filter(hive => hive.apiary_id === selectedApiaryId && !hive.is_sample)
-      setData(previous => ({
-        ...previous,
-        totalApiaries: 1,
-        totalHives: scoped.length,
-        healthyHives: scoped.filter(hive => hive.status === 'healthy').length,
-        warningHives: scoped.filter(hive => hive.status === 'warning').length,
-        criticalHives: scoped.filter(hive => hive.status === 'critical').length,
-      }))
-      setLoading(false)
-      return () => { cancelled = true }
-    }
-
-    // Hive/device KPIs come from the ownership-scoped backend summary.
-    // Batch KPIs stay unset until an authorized aggregate endpoint exists.
-    apiClient.get<HiveSummaryDto>('/api/hives/summary')
-      .then(summary => {
-        if (cancelled) return
-        setData(previous => ({
-          ...previous,
-          totalApiaries: summary.total_apiaries,
-          totalHives: summary.total_hives,
-          healthyHives: summary.healthy_hives,
-          warningHives: summary.warning_hives,
-          criticalHives: summary.critical_hives,
-        }))
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-
-    return () => { cancelled = true }
-  }, [selectedApiaryId, hives])
+  }
+  const loading = selectedApiaryId ? hivesQuery.loading : summaryQuery.isPending
+  const error = selectedApiaryId
+    ? hivesQuery.error
+    : (summaryQuery.error ? apiClient.errorMessage(summaryQuery.error) : null)
 
   return { data, loading, error }
 }
 
 // ─── Harvest goals and farmer-confirmed sessions ────────────────────────────
 export function useHarvestGoal(hiveId: string | undefined, externalRefreshKey = 0) {
-  const [data, setData] = useState<HarvestGoalProgressResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
+  const valid = Boolean(hiveId && isUuid(hiveId))
+  const client = useQueryClient()
+  const query = useQuery({
+    queryKey: queryKeys.harvestGoal(hiveId),
+    enabled: valid,
+    staleTime: 5_000,
+    queryFn: () => apiClient.get<HarvestGoalProgressResponse>(
+      `/api/hives/${encodeURIComponent(hiveId!)}/harvest-goal`,
+    ),
+  })
 
   useEffect(() => {
-    let cancelled = false
-    if (!hiveId || !isUuid(hiveId)) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
+    if (valid && externalRefreshKey > 0) {
+      void client.invalidateQueries({ queryKey: queryKeys.harvestGoal(hiveId) })
     }
-    setLoading(true)
-    setError(null)
-    apiClient.get<HarvestGoalProgressResponse>(`/api/hives/${encodeURIComponent(hiveId)}/harvest-goal`)
-      .then(response => { if (!cancelled) setData(response) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [hiveId, reloadKey, externalRefreshKey])
+  }, [client, externalRefreshKey, hiveId, valid])
 
   return {
-    data,
-    loading,
-    error,
-    reload: () => setReloadKey(key => key + 1),
+    data: valid ? (query.data ?? null) : null,
+    loading: valid ? query.isPending : false,
+    error: query.error ? apiClient.errorMessage(query.error) : null,
+    reload: () => refetchActive(query),
   }
 }
 
 export function saveHarvestGoal(hiveId: string, body: HarvestGoalUpsertRequest) {
   return apiClient.put<HarvestGoalProgressResponse>(
     `/api/hives/${encodeURIComponent(hiveId)}/harvest-goal`, body)
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harvestGoal(hiveId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hive(hiveId) })
+      return result
+    })
 }
 
 export function resetHarvestBaseline(hiveId: string, body: HarvestBaselineResetRequest = {}) {
   return apiClient.post<HarvestGoalProgressResponse>(
     `/api/hives/${encodeURIComponent(hiveId)}/harvest-goal/reset-baseline`, body)
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harvestGoal(hiveId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hive(hiveId) })
+      return result
+    })
 }
 
 export function startHarvestFromGoal(hiveId: string) {
   return apiClient.post<StartHarvestResponse>(
     `/api/hives/${encodeURIComponent(hiveId)}/harvest-goal/start-harvest`, {})
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      return result
+    })
 }
 
 export function useHarvestSession(sessionId: string | undefined) {
-  const [data, setData] = useState<HarvestSessionResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
-
-  useEffect(() => {
-    let cancelled = false
-    if (!sessionId || !isUuid(sessionId)) {
-      setData(null)
-      setError('Invalid harvest session.')
-      setLoading(false)
-      return
-    }
-    setLoading(true)
-    setError(null)
-    apiClient.get<HarvestSessionResponse>(`/api/harvest-sessions/${encodeURIComponent(sessionId)}`)
-      .then(response => { if (!cancelled) setData(response) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [sessionId, reloadKey])
+  const valid = Boolean(sessionId && isUuid(sessionId))
+  const query = useQuery({
+    queryKey: queryKeys.harvestSession(sessionId),
+    enabled: valid,
+    staleTime: 5_000,
+    queryFn: () => apiClient.get<HarvestSessionResponse>(
+      `/api/harvest-sessions/${encodeURIComponent(sessionId!)}`,
+    ),
+  })
 
   return {
-    data,
-    loading,
-    error,
-    reload: () => setReloadKey(key => key + 1),
+    data: valid ? (query.data ?? null) : null,
+    loading: valid ? query.isPending : false,
+    error: query.error
+      ? apiClient.errorMessage(query.error)
+      : (!valid ? (sessionId ? 'Invalid harvest session.' : null) : null),
+    reload: () => refetchActive(query),
   }
 }
 
 export function submitHarvestFinalWeight(sessionId: string, finalWeightKg: number) {
   return apiClient.post<{ estimated_harvest_kg: number }>(
     `/api/harvest-sessions/${encodeURIComponent(sessionId)}/final-weight`, { final_weight_kg: finalWeightKg })
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
+      return result
+    })
 }
 
 export function confirmHarvestSession(
@@ -660,16 +556,32 @@ export function confirmHarvestSession(
       confirmed_quantity_kg: confirmedQuantityKg,
       correction_reason: correctionReason,
     })
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.batches() })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      return result
+    })
 }
 
 export function rejectHarvestSession(sessionId: string, reason: string) {
   return apiClient.post<{ status: string }>(
     `/api/harvest-sessions/${encodeURIComponent(sessionId)}/reject`, { reason })
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      return result
+    })
 }
 
 export function cancelHarvestSession(sessionId: string, reason: string) {
   return apiClient.post<{ status: string }>(
     `/api/harvest-sessions/${encodeURIComponent(sessionId)}/cancel`, { reason })
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      return result
+    })
 }
 
 // ─── Realtime hook ────────────────────────────────────────────────────────────

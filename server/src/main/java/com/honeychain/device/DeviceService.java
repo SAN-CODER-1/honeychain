@@ -1,8 +1,10 @@
 package com.honeychain.device;
 
+import com.honeychain.cache.CacheService;
 import com.honeychain.device.DeviceDtos.CreateRequest;
 import com.honeychain.device.DeviceDtos.Device;
 import com.honeychain.device.DeviceDtos.UpdateRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -36,9 +38,16 @@ public class DeviceService {
     );
 
     private final JdbcClient jdbc;
+    private final CacheService cache;
 
     public DeviceService(JdbcClient jdbc) {
+        this(jdbc, CacheService.disabled());
+    }
+
+    @Autowired
+    public DeviceService(JdbcClient jdbc, CacheService cache) {
         this.jdbc = jdbc;
+        this.cache = cache;
     }
 
     public List<Device> list(UUID userId, UUID hiveId) {
@@ -72,6 +81,7 @@ public class DeviceService {
                 .param("name", blankToNull(req.deviceName()))
                 .param("status", status)
                 .query(UUID.class).single();
+        cache.bump(userId.toString());
         return get(id, userId);
     }
 
@@ -87,6 +97,7 @@ public class DeviceService {
                 """)
                 .param("id", id).param("name", name).param("status", status)
                 .update();
+        cache.bump(userId.toString());
         return get(id, userId);
     }
 

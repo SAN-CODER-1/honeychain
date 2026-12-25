@@ -1,11 +1,15 @@
 package com.honeychain.harvest;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.honeychain.cache.CacheService;
 import com.honeychain.harvest.HarvestDtos.*;
 import com.honeychain.ingest.IngestService;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -20,9 +24,16 @@ import org.springframework.web.server.ResponseStatusException;
 public class HarvestService {
 
     private final JdbcClient jdbc;
+    private final CacheService cache;
 
     public HarvestService(JdbcClient jdbc) {
+        this(jdbc, CacheService.disabled());
+    }
+
+    @Autowired
+    public HarvestService(JdbcClient jdbc, CacheService cache) {
         this.jdbc = jdbc;
+        this.cache = cache;
     }
 
     private void actAs(String userId) {
@@ -50,18 +61,22 @@ public class HarvestService {
         BigDecimal maxCapacity = jdbc.sql("SELECT max_capacity_kg FROM public.hives WHERE id = CAST(:h AS uuid)")
                 .param("h", r.hiveId()).query(BigDecimal.class).optional().orElse(null);
         IngestService.validateWeight(weight, maxCapacity);
-        return jdbc.sql("SELECT public.start_harvest_session(:h, :d, CAST(:w AS numeric))")
+        UUID sessionId = jdbc.sql("SELECT public.start_harvest_session(:h, :d, CAST(:w AS numeric))")
                 .param("h", r.hiveId()).param("d", r.deviceId()).param("w", weight)
                 .query(UUID.class).single();
+        cache.bump(userId);
+        return sessionId;
     }
 
     @Transactional
     public BigDecimal submitFinalWeight(UUID sessionId, BigDecimal finalWeight, String userId) {
         actAs(userId);
         requireOwnedSession(sessionId, userId);
-        return jdbc.sql("SELECT public.submit_harvest_final_weight(:s, CAST(:w AS numeric))")
+        BigDecimal result = jdbc.sql("SELECT public.submit_harvest_final_weight(:s, CAST(:w AS numeric))")
                 .param("s", sessionId).param("w", finalWeight)
                 .query(BigDecimal.class).single();
+        cache.bump(userId);
+        return result;
     }
 
     @Transactional
@@ -111,6 +126,8 @@ public class HarvestService {
         // The adjustment is recorded as a separate auditable event; historical
         // sensor readings are never modified.
         applyHarvestWeightAdjustment(sessionId, r.confirmedQuantityKg(), userId);
+        cache.bump(userId);
+        cache.bump("public");
         return result;
     }
 
@@ -120,6 +137,7 @@ public class HarvestService {
         requireOwnedSession(sessionId, userId);
         jdbc.sql("SELECT public.reject_harvest_session(:s, CAST(:r AS text))")
                 .param("s", sessionId).param("r", reason).query().listOfRows();
+        cache.bump(userId);
     }
 
     @Transactional
@@ -128,34 +146,38 @@ public class HarvestService {
         requireOwnedSession(sessionId, userId);
         jdbc.sql("SELECT public.cancel_harvest_session(:s, CAST(:r AS text))")
                 .param("s", sessionId).param("r", reason).query().listOfRows();
+        cache.bump(userId);
     }
 
     @Transactional(readOnly = true)
     public Map<String, Object> get(UUID sessionId, String userId) {
-        Map<String, Object> session = jdbc.sql("""
-                SELECT s.*
-                FROM public.harvest_sessions s
-                JOIN public.hives h ON h.id = s.hive_id
-                JOIN public.apiaries a ON a.id = h.apiary_id
-                WHERE s.id = :s
-                  AND a.created_by = CAST(:uid AS uuid)
-                """)
-                .param("s", sessionId).param("uid", userId)
-                .query().listOfRows().stream().findFirst()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Harvest session not found"));
-        List<Map<String, Object>> events = jdbc.sql("""
-                SELECT e.*
-                FROM public.harvest_session_events e
-                JOIN public.harvest_sessions s ON s.id = e.session_id
-                JOIN public.hives h ON h.id = s.hive_id
-                JOIN public.apiaries a ON a.id = h.apiary_id
-                WHERE e.session_id = :s
-                  AND a.created_by = CAST(:uid AS uuid)
-                ORDER BY e.occurred_at, e.created_at
-                """)
-                .param("s", sessionId).param("uid", userId)
-                .query().listOfRows();
-        return Map.of("session", session, "events", events);
+        return cache.getOrLoad(userId, "harvest-sessions:" + sessionId, Duration.ofSeconds(5),
+                new TypeReference<Map<String, Object>>() {}, () -> {
+                    Map<String, Object> session = jdbc.sql("""
+                            SELECT s.*
+                            FROM public.harvest_sessions s
+                            JOIN public.hives h ON h.id = s.hive_id
+                            JOIN public.apiaries a ON a.id = h.apiary_id
+                            WHERE s.id = :s
+                              AND a.created_by = CAST(:uid AS uuid)
+                            """)
+                            .param("s", sessionId).param("uid", userId)
+                            .query().listOfRows().stream().findFirst()
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Harvest session not found"));
+                    List<Map<String, Object>> events = jdbc.sql("""
+                            SELECT e.*
+                            FROM public.harvest_session_events e
+                            JOIN public.harvest_sessions s ON s.id = e.session_id
+                            JOIN public.hives h ON h.id = s.hive_id
+                            JOIN public.apiaries a ON a.id = h.apiary_id
+                            WHERE e.session_id = :s
+                              AND a.created_by = CAST(:uid AS uuid)
+                            ORDER BY e.occurred_at, e.created_at
+                            """)
+                            .param("s", sessionId).param("uid", userId)
+                            .query().listOfRows();
+                    return Map.of("session", session, "events", events);
+                });
     }
 
     private void applyHarvestWeightAdjustment(UUID sessionId, BigDecimal confirmedQuantity, String userId) {

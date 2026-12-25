@@ -1,5 +1,7 @@
 package com.honeychain.hive;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.honeychain.cache.CacheService;
 import com.honeychain.hive.HiveDtos;
 import com.honeychain.ingest.IngestService;
 import com.honeychain.hive.HiveDtos.Hive;
@@ -16,6 +18,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -23,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -439,16 +443,31 @@ public class HiveService {
             rs.getBoolean("is_sample")
     );
 
+    private static final Duration LIST_TTL = Duration.ofSeconds(15);
+    private static final Duration SUMMARY_TTL = Duration.ofSeconds(10);
+    private static final Duration LIVE_TTL = Duration.ofSeconds(5);
+    private static final Duration HISTORY_TTL = Duration.ofSeconds(30);
+    private static final Duration OPENINGS_TTL = Duration.ofSeconds(60);
+
     private final JdbcClient jdbc;
+    private final CacheService cache;
 
     public HiveService(JdbcClient jdbc) {
+        this(jdbc, CacheService.disabled());
+    }
+
+    @Autowired
+    public HiveService(JdbcClient jdbc, CacheService cache) {
         this.jdbc = jdbc;
+        this.cache = cache;
     }
 
     public List<Hive> list(String uid) {
-        return jdbc.sql(LIST_HIVES_SQL)
-                .param("uid", uid)
-                .query(HIVE_MAPPER).list();
+        return cache.getOrLoad(uid, "hives:list", LIST_TTL,
+                new TypeReference<List<Hive>>() {},
+                () -> jdbc.sql(LIST_HIVES_SQL)
+                        .param("uid", uid)
+                        .query(HIVE_MAPPER).list());
     }
 
     @Transactional
@@ -492,6 +511,7 @@ public class HiveService {
         } catch (org.springframework.dao.DataIntegrityViolationException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Hive code already exists");
         }
+        cache.bump(uid);
         return get(id, uid);
     }
 
@@ -502,77 +522,97 @@ public class HiveService {
     }
 
     public Hive get(UUID id, String uid) {
-        return findOwnedHive(id, uid);
+        return cache.getOrLoad(uid, "hives:" + id, LIST_TTL,
+                new TypeReference<Hive>() {},
+                () -> findOwnedHive(id, uid));
     }
 
     public Summary summary(String uid) {
-        return jdbc.sql(SUMMARY_SQL)
-                .param("uid", uid)
-                .query(SUMMARY_MAPPER).list().stream()
-                .findFirst()
-                .orElseGet(HiveService::emptySummary);
+        return cache.getOrLoad(uid, "hives:summary", SUMMARY_TTL,
+                new TypeReference<Summary>() {},
+                () -> jdbc.sql(SUMMARY_SQL)
+                        .param("uid", uid)
+                        .query(SUMMARY_MAPPER).list().stream()
+                        .findFirst()
+                        .orElseGet(HiveService::emptySummary));
     }
 
     public Telemetry telemetry(UUID id, String uid, Instant from, Instant to, int limit) {
-        requireOwned(id, uid);
         int effectiveLimit = clampLimit(limit);
-        List<TelemetryPoint> aggregates = jdbc.sql(TELEMETRY_AGGREGATE_SQL)
-                .param("id", id).param("uid", uid)
-                .param("from", utc(from)).param("to", utc(to))
-                .param("limit", effectiveLimit + 1)
-                .query(TELEMETRY_MAPPER).list();
-        if (!aggregates.isEmpty()) {
-            return telemetryResult(id, aggregates, effectiveLimit);
-        }
-        // Only fall back when the range has no aggregate buckets at all.
-        List<TelemetryPoint> raw = jdbc.sql(TELEMETRY_RAW_SQL)
-                .param("id", id).param("uid", uid)
-                .param("from", utc(from)).param("to", utc(to))
-                .param("limit", effectiveLimit + 1)
-                .query(TELEMETRY_MAPPER).list();
-        return telemetryResult(id, raw, effectiveLimit);
+        return cache.getOrLoad(uid,
+                "hives:" + id + ":telemetry:" + from + ":" + to + ":" + effectiveLimit,
+                HISTORY_TTL, new TypeReference<Telemetry>() {}, () -> {
+                    requireOwned(id, uid);
+                    List<TelemetryPoint> aggregates = jdbc.sql(TELEMETRY_AGGREGATE_SQL)
+                            .param("id", id).param("uid", uid)
+                            .param("from", utc(from)).param("to", utc(to))
+                            .param("limit", effectiveLimit + 1)
+                            .query(TELEMETRY_MAPPER).list();
+                    if (!aggregates.isEmpty()) {
+                        return telemetryResult(id, aggregates, effectiveLimit);
+                    }
+                    // Only fall back when the range has no aggregate buckets at all.
+                    List<TelemetryPoint> raw = jdbc.sql(TELEMETRY_RAW_SQL)
+                            .param("id", id).param("uid", uid)
+                            .param("from", utc(from)).param("to", utc(to))
+                            .param("limit", effectiveLimit + 1)
+                            .query(TELEMETRY_MAPPER).list();
+                    return telemetryResult(id, raw, effectiveLimit);
+                });
     }
 
     public Openings openings(UUID id, String uid, int limit) {
-        requireOwned(id, uid);
-        return new Openings(jdbc.sql(OPENINGS_SQL)
-                .param("id", id).param("uid", uid)
-                .param("limit", clampLimit(limit))
-                .query(OPENING_MAPPER).list());
+        int effectiveLimit = clampLimit(limit);
+        return cache.getOrLoad(uid, "hives:" + id + ":openings:" + effectiveLimit,
+                OPENINGS_TTL, new TypeReference<Openings>() {}, () -> {
+                    requireOwned(id, uid);
+                    return new Openings(jdbc.sql(OPENINGS_SQL)
+                            .param("id", id).param("uid", uid)
+                            .param("limit", effectiveLimit)
+                            .query(OPENING_MAPPER).list());
+                });
     }
 
     /** Keeps the old response shape while using the ownership-checked service queries. */
     public LatestCompat latest(UUID id, String uid) {
-        requireOwned(id, uid);
-        List<TelemetryPoint> aggregates = jdbc.sql(LAST_24H_AGGREGATES_SQL)
-                .param("id", id).param("uid", uid)
-                .param("limit", LAST_24H_BUCKETS)
-                .query(TELEMETRY_MAPPER).list();
-        return new LatestCompat(latestReading(id, uid), aggregates);
+        return cache.getOrLoad(uid, "hives:" + id + ":latest", LIVE_TTL,
+                new TypeReference<LatestCompat>() {}, () -> {
+                    requireOwned(id, uid);
+                    List<TelemetryPoint> aggregates = jdbc.sql(LAST_24H_AGGREGATES_SQL)
+                            .param("id", id).param("uid", uid)
+                            .param("limit", LAST_24H_BUCKETS)
+                            .query(TELEMETRY_MAPPER).list();
+                    return new LatestCompat(latestReading(id, uid), aggregates);
+                });
     }
 
     public Observations observations(UUID id, String uid) {
-        requireOwned(id, uid);
-        return new Observations(jdbc.sql(OBSERVATIONS_SQL)
-                .param("id", id).param("uid", uid)
-                .query(OBSERVATION_MAPPER).list());
+        return cache.getOrLoad(uid, "hives:" + id + ":observations", OPENINGS_TTL,
+                new TypeReference<Observations>() {}, () -> {
+                    requireOwned(id, uid);
+                    return new Observations(jdbc.sql(OBSERVATIONS_SQL)
+                            .param("id", id).param("uid", uid)
+                            .query(OBSERVATION_MAPPER).list());
+                });
     }
 
     /** Aggregate windows are authoritative; raw readings are used only when no window exists. */
     public Reading latestReading(UUID hiveId, String uid) {
-        return jdbc.sql(LATEST_AGGREGATE_SQL)
-                .param("id", hiveId).param("uid", uid)
-                .query(READING_MAPPER).list().stream()
-                .findFirst()
-                .orElseGet(() -> jdbc.sql(LATEST_RAW_SQL)
+        return cache.getOrLoad(uid, "hives:" + hiveId + ":latest-reading", LIVE_TTL,
+                new TypeReference<Reading>() {},
+                () -> jdbc.sql(LATEST_AGGREGATE_SQL)
                         .param("id", hiveId).param("uid", uid)
                         .query(READING_MAPPER).list().stream()
                         .findFirst()
-                        .orElseGet(() -> jdbc.sql(MANAGED_WEIGHT_SQL)
+                        .orElseGet(() -> jdbc.sql(LATEST_RAW_SQL)
                                 .param("id", hiveId).param("uid", uid)
                                 .query(READING_MAPPER).list().stream()
                                 .findFirst()
-                                .orElse(null)));
+                                .orElseGet(() -> jdbc.sql(MANAGED_WEIGHT_SQL)
+                                        .param("id", hiveId).param("uid", uid)
+                                        .query(READING_MAPPER).list().stream()
+                                        .findFirst()
+                                        .orElse(null))));
     }
 
     static int clampLimit(int limit) {
@@ -633,31 +673,35 @@ public class HiveService {
         jdbc.sql(CLEAR_STALE_GOAL_EVENTS_SQL)
                 .param("id", id).param("uid", uid).update();
 
+        cache.bump(uid);
         return weightState(id, uid);
     }
 
     public HiveDtos.WeightState weightState(UUID id, String uid) {
-        requireOwned(id, uid);
-        Map<String, Object> row = jdbc.sql("""
-                SELECT h.id, h.max_capacity_kg, h.current_weight_kg, h.baseline_weight_kg,
-                       h.harvested_weight_kg, h.weight_updated_at, h.weight_source
-                FROM public.hives h
-                JOIN public.apiaries a ON a.id = h.apiary_id
-                WHERE h.id = CAST(:id AS uuid)
-                  AND a.created_by = CAST(:uid AS uuid)
-                """)
-                .param("id", id).param("uid", uid)
-                .query().listOfRows().stream().findFirst()
-                .orElseThrow(HiveService::notFound);
-        return new HiveDtos.WeightState(
-                UUID.fromString(row.get("id").toString()),
-                objectDecimal(row.get("max_capacity_kg")),
-                objectDecimal(row.get("current_weight_kg")),
-                objectDecimal(row.get("baseline_weight_kg")),
-                objectDecimal(row.get("harvested_weight_kg")),
-                objectInstant(row.get("weight_updated_at")),
-                row.get("weight_source") == null ? null : row.get("weight_source").toString()
-        );
+        return cache.getOrLoad(uid, "hives:" + id + ":weight", LIVE_TTL,
+                new TypeReference<HiveDtos.WeightState>() {}, () -> {
+                    requireOwned(id, uid);
+                    Map<String, Object> row = jdbc.sql("""
+                            SELECT h.id, h.max_capacity_kg, h.current_weight_kg, h.baseline_weight_kg,
+                                   h.harvested_weight_kg, h.weight_updated_at, h.weight_source
+                            FROM public.hives h
+                            JOIN public.apiaries a ON a.id = h.apiary_id
+                            WHERE h.id = CAST(:id AS uuid)
+                              AND a.created_by = CAST(:uid AS uuid)
+                            """)
+                            .param("id", id).param("uid", uid)
+                            .query().listOfRows().stream().findFirst()
+                            .orElseThrow(HiveService::notFound);
+                    return new HiveDtos.WeightState(
+                            UUID.fromString(row.get("id").toString()),
+                            objectDecimal(row.get("max_capacity_kg")),
+                            objectDecimal(row.get("current_weight_kg")),
+                            objectDecimal(row.get("baseline_weight_kg")),
+                            objectDecimal(row.get("harvested_weight_kg")),
+                            objectInstant(row.get("weight_updated_at")),
+                            row.get("weight_source") == null ? null : row.get("weight_source").toString()
+                    );
+                });
     }
 
     private Hive findOwnedHive(UUID id, String uid) {

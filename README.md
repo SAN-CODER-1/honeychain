@@ -77,7 +77,11 @@ DB_USER=postgres.<project-ref>
 DB_PASSWORD=<database-password>
 SUPABASE_URL=https://<project-ref>.supabase.co
 CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+REDIS_URL=redis://localhost:6379
+CACHE_ENABLED=true
 ```
+
+Redis is optional for local development: if `REDIS_URL` cannot be reached, the backend logs a throttled warning and reads directly from PostgreSQL. To run Redis locally with Docker: `docker compose up -d redis` (or any Redis 7 instance and set `REDIS_URL`).
 
 Never commit `.env` files. Only `.env.example` and `.env.production.example` are tracked.
 
@@ -137,6 +141,7 @@ docker compose up -d --build
 
 - Frontend: `http://localhost:3000` (or `FRONTEND_PORT`)
 - Backend: `http://localhost:8080` (or `BACKEND_PORT`)
+- Redis: `localhost:6379` (or `REDIS_PORT`); set `REDIS_URL` to use an external/managed Redis instead.
 
 The frontend nginx container proxies `/api/*` to the backend, so `VITE_API_BASE_URL` can be left empty for same-origin requests.
 

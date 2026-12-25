@@ -1,7 +1,9 @@
 package com.honeychain.publicapi;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.honeychain.cache.CacheService;
 import com.honeychain.common.DeviceAuthService;
 import com.honeychain.publicapi.PublicDtos.PublicBatch;
 import com.honeychain.publicapi.PublicDtos.PublicEvent;
@@ -9,6 +11,7 @@ import com.honeychain.publicapi.PublicDtos.PublicOrigin;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -16,6 +19,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -60,15 +64,29 @@ public class PublicVerificationService {
             LIMIT 1
             """;
 
+    private static final Duration VERIFY_TTL = Duration.ofSeconds(30);
+
     private final JdbcClient jdbc;
     private final ObjectMapper canonical;
+    private final CacheService cache;
 
     public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper) {
+        this(jdbc, mapper, CacheService.disabled());
+    }
+
+    @Autowired
+    public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache) {
         this.jdbc = jdbc;
         this.canonical = mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        this.cache = cache;
     }
 
     public PublicBatch verify(String batchCode) {
+        return cache.getOrLoad("public", "verify:" + batchCode, VERIFY_TTL,
+                new TypeReference<PublicBatch>() {}, () -> loadVerify(batchCode));
+    }
+
+    private PublicBatch loadVerify(String batchCode) {
         Map<String, Object> batch = jdbc.sql(BATCH_SQL)
                 .param("code", batchCode)
                 .query().listOfRows().stream().findFirst()
