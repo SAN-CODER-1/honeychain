@@ -1,14 +1,27 @@
 import React, { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Package, Search, Filter, QrCode, ShieldCheck, Clock } from 'lucide-react'
-import { useBatches } from '@/hooks/useData'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Package, Search, QrCode, ShieldCheck, Clock, CheckCircle, X } from 'lucide-react'
+import { useBatches, useHives } from '@/hooks/useData'
 import {
   Card, Badge, Input, PageHeader, Skeleton, EmptyState, ErrorBanner, SampleDataBadge,
 } from '@/components/ui'
-import { formatDate, formatWeight, formatOrDash } from '@/lib/utils'
+import { formatDate, formatWeight, formatOrDash, isHarvestReadyStatus } from '@/lib/utils'
 import type { BatchSummaryDto } from '@/types/api'
 
-type FilterType = 'all' | 'verified' | 'pending' | 'sample'
+type FilterType = 'all' | 'harvest' | 'verified' | 'pending' | 'sample'
+
+function parseFilter(value: string | null): FilterType {
+  if (value === 'harvest' || value === 'verified' || value === 'pending' || value === 'sample') return value
+  return 'all'
+}
+
+function matchesFilter(batch: BatchSummaryDto, filter: FilterType): boolean {
+  if (filter === 'all') return true
+  if (filter === 'harvest') return isHarvestReadyStatus(batch.status)
+  if (filter === 'verified') return batch.blockchain_status.toLowerCase() === 'verified'
+  if (filter === 'pending') return batch.blockchain_status.toLowerCase() !== 'verified'
+  return batch.is_sample
+}
 
 function statusLabel(value?: string | null, fallback = 'Pending'): string {
   if (!value) return fallback
@@ -54,37 +67,50 @@ function BatchRow({ batch }: { batch: BatchSummaryDto }) {
 
 const FILTER_TABS: { label: string; value: FilterType; icon: React.ReactNode }[] = [
   { label: 'All', value: 'all', icon: <Package size={14} /> },
-  { label: 'Anchored', value: 'verified', icon: <ShieldCheck size={14} /> },
+  { label: 'Harvest Ready', value: 'harvest', icon: <CheckCircle size={14} /> },
+  { label: 'Verified', value: 'verified', icon: <ShieldCheck size={14} /> },
   { label: 'Pending', value: 'pending', icon: <Clock size={14} /> },
-  { label: 'Samples', value: 'sample', icon: <Filter size={14} /> },
+  { label: 'Samples', value: 'sample', icon: <Package size={14} /> },
 ]
 
 export default function BatchesPage() {
   const { data: batches, loading, error } = useBatches()
+  const { data: hives } = useHives()
   const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<FilterType>('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const filter = parseFilter(searchParams.get('filter'))
+  const hiveParam = searchParams.get('hive')
+  const hiveFilter = hiveParam ? hives.find(hive => hive.id === hiveParam) : undefined
 
-  const filtered = useMemo(() => batches.filter(batch => {
+  const scoped = useMemo(() => batches.filter(batch => {
+    if (!hiveParam) return true
+    if (batch.source_hive_id === hiveParam) return true
+    return Boolean(hiveFilter && batch.source_hive_code === hiveFilter.hive_code)
+  }), [batches, hiveParam, hiveFilter])
+
+  const filtered = useMemo(() => scoped.filter(batch => {
     const query = search.trim().toLowerCase()
     const matchesSearch = !query ||
       batch.batch_code.toLowerCase().includes(query) ||
       batch.public_id.toLowerCase().includes(query) ||
       (batch.source_hive_code ?? '').toLowerCase().includes(query)
 
-    const matchesFilter =
-      filter === 'all' ||
-      (filter === 'verified' && batch.blockchain_status.toLowerCase() === 'verified') ||
-      (filter === 'pending' && batch.blockchain_status.toLowerCase() !== 'verified') ||
-      (filter === 'sample' && batch.is_sample)
+    return matchesSearch && matchesFilter(batch, filter)
+  }), [scoped, search, filter])
 
-    return matchesSearch && matchesFilter
-  }), [batches, search, filter])
+  const countFor = (value: FilterType): number => scoped.filter(batch => matchesFilter(batch, value)).length
 
-  const countFor = (value: FilterType): number => {
-    if (value === 'all') return batches.length
-    if (value === 'verified') return batches.filter(batch => batch.blockchain_status.toLowerCase() === 'verified').length
-    if (value === 'pending') return batches.filter(batch => batch.blockchain_status.toLowerCase() !== 'verified').length
-    return batches.filter(batch => batch.is_sample).length
+  const setFilter = (value: FilterType) => {
+    const next = new URLSearchParams(searchParams)
+    if (value === 'all') next.delete('filter')
+    else next.set('filter', value)
+    setSearchParams(next, { replace: true })
+  }
+
+  const clearHiveFilter = () => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('hive')
+    setSearchParams(next, { replace: true })
   }
 
   return (
@@ -92,14 +118,31 @@ export default function BatchesPage() {
       {error && <ErrorBanner message={error} />}
       <PageHeader
         title="Honey Batches"
-        description={`${batches.length} traceable batches from confirmed harvests`}
+        description={hiveParam
+          ? `${scoped.length} ${scoped.length === 1 ? 'batch' : 'batches'} from ${hiveFilter?.hive_code ?? 'selected hive'}`
+          : `${batches.length} traceable batches from confirmed harvests`}
       />
+
+      {hiveParam && (
+        <div className="flex items-center gap-2 flex-wrap rounded-xl border border-honey-200 bg-honey-50 px-4 py-2 text-sm text-honey-800">
+          <span>Source hive filter: <strong>{hiveFilter?.hive_code ?? 'Selected hive'}</strong></span>
+          <button
+            type="button"
+            onClick={clearHiveFilter}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:bg-honey-100"
+            aria-label="Clear hive filter"
+          >
+            <X size={13} /> Clear
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-2 flex-wrap">
         {FILTER_TABS.map(tab => (
           <button
             key={tab.value}
             onClick={() => setFilter(tab.value)}
+            aria-pressed={filter === tab.value}
             className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium transition-all border ${
               filter === tab.value
                 ? 'bg-honey-500 text-white border-honey-500 shadow-honey'

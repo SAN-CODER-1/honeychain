@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -224,6 +225,42 @@ class HiveControllerTest {
                 .andExpect(jsonPath("$.observations[0].is_sample").value(true));
 
         verify(service).observations(hiveId, SUB);
+    }
+
+    @Test
+    void createReturnsCreatedHiveAndValidatesInput() throws Exception {
+        when(service.create(any(), eq(SUB))).thenReturn(hive());
+
+        mockMvc.perform(post("/api/hives")
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"apiary_id":"33333333-3333-4333-8333-333333333333",
+                                 "hive_code":"HIVE-002","name":"Hive 2"}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(hiveId.toString()))
+                .andExpect(jsonPath("$.hive_code").value("HIVE-001"));
+
+        verify(service).create(any(), eq(SUB));
+
+        mockMvc.perform(post("/api/hives")
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"apiary_id":"33333333-3333-4333-8333-333333333333",
+                                 "hive_code":" ","name":""}
+                                """))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void createRejectsUnauthenticatedRequest() throws Exception {
+        mockMvc.perform(post("/api/hives")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"apiary_id\":\"33333333-3333-4333-8333-333333333333\",\"hive_code\":\"H\",\"name\":\"N\"}"))
+                .andExpect(status().isUnauthorized());
+        verifyNoInteractions(service);
     }
 
     @Test

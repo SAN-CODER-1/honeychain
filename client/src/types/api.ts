@@ -2,7 +2,7 @@
 // backend contract only; UI-facing types remain in src/lib/supabase.ts and the
 // hooks are responsible for adapting DTOs into the shape the UI consumes.
 
-export type ReadingSource = 'aggregate' | 'raw'
+export type ReadingSource = 'aggregate' | 'raw' | 'manual_reconciliation' | 'harvest_adjustment'
 
 export interface LatestReadingDto {
   recorded_at: string
@@ -25,8 +25,30 @@ export interface HiveDto {
   device_id: string | null
   device_status: string | null
   last_seen_at: string | null
+  last_heartbeat_at?: string | null
+  last_telemetry_at?: string | null
   latest_reading: LatestReadingDto | null
   is_sample: boolean
+}
+
+export interface DeviceEventDto {
+  id: string
+  device_id: string | null
+  device_uid: string | null
+  hive_id: string | null
+  event_type: string
+  event_time: string | null
+  recorded_at: string | null
+  source: string
+  severity: string
+  message: string | null
+  metadata?: Record<string, unknown>
+}
+
+export interface DeviceEventsResponse {
+  events: DeviceEventDto[]
+  limit: number
+  offset: number
 }
 
 export interface HivesResponse {
@@ -59,6 +81,29 @@ export interface HiveOpeningDto {
 
 export interface HiveOpeningsResponse {
   openings: HiveOpeningDto[]
+}
+
+export interface CreateHiveRequest {
+  apiary_id: string
+  hive_code: string
+  name: string
+  status?: string
+  hive_type?: string
+  installation_date?: string | null
+  notes?: string | null
+  max_capacity_kg?: number | null
+}
+
+export interface ApiaryDto {
+  id: string
+  name: string
+  description: string | null
+  location: string | null
+  created_at: string
+}
+
+export interface ApiariesResponse {
+  apiaries: ApiaryDto[]
 }
 
 export interface HiveSummaryDto {
@@ -141,6 +186,7 @@ export interface BatchSummaryDto {
   created_at: string
   updated_at: string
   is_sample: boolean
+  source_hive_id: string | null
   source_hive_code: string | null
   harvest_date: string | null
   quality_status: string | null

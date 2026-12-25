@@ -35,13 +35,14 @@ public class BatchService {
             SELECT b.id, b.batch_code, b.public_id, b.status, b.total_quantity_kg,
                    b.created_at, b.updated_at,
                    b.batch_code LIKE 'HNY-SAMPLE-%' AS is_sample,
+                   src.hive_id AS source_hive_id,
                    src.hive_code AS source_hive_code,
                    src.harvest_date,
                    COALESCE(qs.result, 'pending') AS quality_status,
                    COALESCE(ba.status, 'not_anchored') AS blockchain_status
             FROM public.honey_batches b
             LEFT JOIN LATERAL (
-                SELECT hv.hive_code, h.harvest_date
+                SELECT hv.id AS hive_id, hv.hive_code, h.harvest_date
                 FROM public.batch_harvests bh
                 JOIN public.harvests h ON h.id = bh.harvest_id
                 JOIN public.hives hv ON hv.id = h.hive_id
@@ -72,13 +73,14 @@ public class BatchService {
             SELECT b.id, b.batch_code, b.public_id, b.status, b.total_quantity_kg,
                    b.created_at, b.updated_at,
                    b.batch_code LIKE 'HNY-SAMPLE-%' AS is_sample,
+                   src.hive_id AS source_hive_id,
                    src.hive_code AS source_hive_code,
                    src.harvest_date,
                    COALESCE(qs.result, 'pending') AS quality_status,
                    COALESCE(ba.status, 'not_anchored') AS blockchain_status
             FROM public.honey_batches b
             LEFT JOIN LATERAL (
-                SELECT hv.hive_code, h.harvest_date
+                SELECT hv.id AS hive_id, hv.hive_code, h.harvest_date
                 FROM public.batch_harvests bh
                 JOIN public.harvests h ON h.id = bh.harvest_id
                 JOIN public.hives hv ON hv.id = h.hive_id
@@ -195,7 +197,7 @@ public class BatchService {
         return new BatchDetail(
                 summary.id(), summary.batchCode(), summary.publicId(), summary.status(),
                 summary.totalQuantityKg(), summary.createdAt(), summary.updatedAt(),
-                summary.isSample(), summary.sourceHiveCode(), summary.harvestDate(),
+                summary.isSample(), summary.sourceHiveId(), summary.sourceHiveCode(), summary.harvestDate(),
                 summary.qualityStatus(), summary.blockchainStatus(), summary.qrStatus(),
                 harvests, events, quality, blockchain
         );
@@ -211,6 +213,7 @@ public class BatchService {
                 instant(rs, "created_at"),
                 instant(rs, "updated_at"),
                 rs.getBoolean("is_sample"),
+                uuid(rs, "source_hive_id"),
                 rs.getString("source_hive_code"),
                 localDate(rs.getObject("harvest_date")),
                 rs.getString("quality_status"),

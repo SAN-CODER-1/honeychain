@@ -110,4 +110,18 @@ public final class HiveDtos {
             BigDecimal weightKg,
             String reason
     ) {}
+
+    public record CreateRequest(
+            @jakarta.validation.constraints.NotNull UUID apiaryId,
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 64) String hiveCode,
+            @jakarta.validation.constraints.NotBlank
+            @jakarta.validation.constraints.Size(max = 120) String name,
+            @jakarta.validation.constraints.Pattern(regexp = "healthy|warning|critical|inactive|maintenance")
+            String status,
+            @jakarta.validation.constraints.Size(max = 80) String hiveType,
+            LocalDate installationDate,
+            @jakarta.validation.constraints.Size(max = 2000) String notes,
+            @jakarta.validation.constraints.DecimalMin(value = "0.01") BigDecimal maxCapacityKg
+    ) {}
 }

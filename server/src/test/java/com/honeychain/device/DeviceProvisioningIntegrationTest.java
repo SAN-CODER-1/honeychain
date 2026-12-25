@@ -13,6 +13,7 @@ import com.honeychain.device.DeviceProvisioningDtos.ClaimResponse;
 import com.honeychain.device.DeviceProvisioningDtos.StatusResponse;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,6 +28,7 @@ import org.springframework.web.server.ResponseStatusException;
  */
 @SpringBootTest
 @Transactional
+@Tag("integration")
 class DeviceProvisioningIntegrationTest {
 
     @Autowired

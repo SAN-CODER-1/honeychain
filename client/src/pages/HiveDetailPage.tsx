@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react'
+﻿import { useEffect, useState, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, Thermometer, Droplets, Scale, Activity, Crown, Package,
@@ -13,7 +13,7 @@ import {
   recalibrateHiveWeight, readingSourceLabel,
 } from '@/hooks/useData'
 import type { LiveReading } from '@/hooks/useData'
-import type { HiveObservationDto } from '@/types/api'
+import type { HiveObservationDto, DeviceEventDto, DeviceEventsResponse } from '@/types/api'
 import {
   Card, CardHeader, CardTitle, Badge, Button, Input, Skeleton, EmptyState,
   PageHeader, ErrorBanner, SampleDataBadge,
@@ -139,8 +139,8 @@ function SensorChart({ hiveId }: { hiveId: string }) {
 }
 
 function QueenExcluder() {
-  const [frame, setFrame] = React.useState(0)
-  React.useEffect(() => {
+  const [frame, setFrame] = useState(0)
+  useEffect(() => {
     const t = setInterval(() => setFrame(f => (f + 1) % 60), 100)
     return () => clearInterval(t)
   }, [])
@@ -258,13 +258,18 @@ export default function HiveDetailPage() {
   const { hiveId } = useParams<{ hiveId: string }>()
   const navigate = useNavigate()
   const { data: hive, loading: hiveLoading, error: hiveError } = useHive(hiveId)
-  const { data: reading, loading: readingLoading, error: readingError } = useLatestReading(hiveId)
+  const { data: reading, loading: readingLoading, error: readingError, reload: reloadReading } = useLatestReading(hiveId)
   const { data: weightState, reload: reloadWeight } = useHiveWeight(hiveId)
   const [recalWeight, setRecalWeight] = useState('')
   const [recalReason, setRecalReason] = useState('')
   const [recalBusy, setRecalBusy] = useState(false)
   const [recalError, setRecalError] = useState<string | null>(null)
   const [recalNotice, setRecalNotice] = useState<string | null>(null)
+  const [goalRefreshToken, setGoalRefreshToken] = useState(0)
+
+  const [deviceBusy, setDeviceBusy] = useState(false)
+  const [deviceMessage, setDeviceMessage] = useState<string | null>(null)
+  const [deviceError, setDeviceError] = useState<string | null>(null)
   const { data: observations, loading: observationsLoading, error: observationsError } = useHiveObservations(hiveId)
   const { data: batches, error: batchesError } = useBatches()
   const { data: openings, error: openingsError } = useHiveOpenings(hiveId)
@@ -272,6 +277,35 @@ export default function HiveDetailPage() {
   const [liveReading, setLiveReading] = useState<SensorReading | null>(null)
   const handleRealtimeUpdate = useCallback((r: SensorReading) => setLiveReading(r), [])
   useRealtimeSensor(hiveId, handleRealtimeUpdate)
+
+  const [deviceEvents, setDeviceEvents] = useState<DeviceEventDto[]>([])
+  const [eventsLoading, setEventsLoading] = useState(false)
+  const [eventsError, setEventsError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let inFlight = false
+    const deviceId = hive?.device_id
+    if (!deviceId) { setDeviceEvents([]); setEventsError(null); setEventsLoading(false); return }
+    const load = async () => {
+      if (inFlight) return
+      inFlight = true
+      setEventsLoading(true)
+      setEventsError(null)
+      try {
+        const res = await apiClient.get<DeviceEventsResponse>(`/api/devices/${encodeURIComponent(deviceId)}/history`, { limit: 20, offset: 0 })
+        if (!cancelled) setDeviceEvents(res.events ?? [])
+      } catch (err) {
+        if (!cancelled) setEventsError(apiClient.errorMessage(err))
+      } finally {
+        inFlight = false
+        if (!cancelled) setEventsLoading(false)
+      }
+    }
+    load()
+    const t = window.setInterval(load, 30000)
+    return () => { cancelled = true; window.clearInterval(t) }
+  }, [hive?.device_id, liveReading?.recorded_at])
 
   const currentReading = (liveReading ?? reading) as LiveReading | null
   const latestObservation = observations[0] ?? null
@@ -376,18 +410,48 @@ export default function HiveDetailPage() {
           </div>
         )}
       </div>
-      {currentReading && (
-        <p className="-mt-4 text-xs text-gray-400">
-          {hive.device_status === 'active' && (
-            <span className="mr-2 inline-flex items-center gap-1 font-medium text-sage-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-sage-500" /> Online
-            </span>
+      <Card className="p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <div className="text-xs text-gray-400">Device connection (server-observed)</div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${!hive.device_id ? 'bg-gray-100 text-gray-600' : hive.device_status === 'connected' ? 'bg-sage-100 text-sage-700' : hive.device_status === 'awaiting_first_communication' ? 'bg-amber-100 text-amber-700' : hive.device_status === 'provisioning' ? 'bg-sky-100 text-sky-700' : hive.device_status === 'stale' ? 'bg-amber-100 text-amber-700' : hive.device_status === 'revoked' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-700'}`}>
+                {!hive.device_id ? 'No sensor connected' : hive.device_status === 'connected' ? 'Connected' : hive.device_status === 'awaiting_first_communication' ? 'Awaiting first communication' : hive.device_status === 'provisioning' ? 'Provisioning / waiting for claim' : hive.device_status === 'stale' ? 'Connected (no recent data)' : hive.device_status === 'disconnected' ? 'Disconnected' : hive.device_status === 'revoked' ? 'Revoked' : 'Unknown'}
+              </span>
+              {hive.last_seen_at && <span className="text-xs text-gray-400">Last seen: {timeAgo(hive.last_seen_at)}</span>}
+            </div>
+            <div className="mt-2 grid gap-1 text-xs text-gray-500 sm:grid-cols-2">
+              <p>Last seen: {hive.last_seen_at ? `${timeAgo(hive.last_seen_at)} (${formatDateTime(hive.last_seen_at)})` : 'Never'}</p>
+              <p>Last telemetry: {hive.last_telemetry_at ? `${timeAgo(hive.last_telemetry_at)} (${formatDateTime(hive.last_telemetry_at)})` : 'Never'}</p>
+              <p>Last heartbeat: {hive.last_heartbeat_at ? `${timeAgo(hive.last_heartbeat_at)} (${formatDateTime(hive.last_heartbeat_at)})` : 'Never'}</p>
+              <p>Provisioning: {hive.device_status === 'provisioning' ? 'Waiting for claim' : hive.device_status === 'awaiting_first_communication' ? 'Claimed/token issued, waiting for first device contact' : hive.device_status === 'connected' ? 'Provisioned' : hive.device_id ? 'Provisioned/registered' : 'Not registered'}</p>
+            </div>
+            {currentReading && <p className="mt-2 text-xs text-gray-400">Last reading: {timeAgo(currentReading.recorded_at)} | {formatDateTime(currentReading.recorded_at)} | {readingSourceLabel(currentReading.source)}{hive.is_sample ? ' | Sample data' : ''}</p>}
+            {!currentReading && hive.device_status === 'awaiting_first_communication' && <p className="mt-2 text-xs text-amber-700">Device was claimed but has not sent an authenticated heartbeat/telemetry yet. Keep ESP32 powered on and online.</p>}
+            {hive.device_status === 'disconnected' && <p className="mt-2 text-xs text-red-600">No recent server communication. Check ESP32 power, Wi-Fi, backend reachability, or device token.</p>}
+            {deviceMessage && <p className="mt-2 text-xs text-sage-700">{deviceMessage}</p>}
+            {deviceError && <p className="mt-2 text-xs text-red-600">{deviceError}</p>}
+          </div>
+          {hive.device_id && (
+            <Button variant="secondary" size="sm" disabled={deviceBusy} onClick={async () => {
+              const confirmed = window.confirm('Remove this sensor from the hive? This will revoke device access and disconnect it. You can provision it again later.');
+              if (!confirmed) return;
+              setDeviceError(null); setDeviceMessage(null); setDeviceBusy(true);
+              try {
+                await apiClient.del(`/api/devices/${encodeURIComponent(hive.device_id!)}`);
+                setDeviceMessage('Sensor removed. You can provision the device again.');
+                window.setTimeout(() => window.location.assign('/hives'), 600);
+              } catch (err) {
+                setDeviceError(apiClient.errorMessage(err));
+              } finally { setDeviceBusy(false); }
+            }}>
+              {deviceBusy ? 'Removing...' : 'Remove sensor'}
+            </Button>
           )}
-          Last reading: {timeAgo(currentReading.recorded_at)} · {formatDateTime(currentReading.recorded_at)} · {readingSourceLabel(currentReading.source)}{hive.is_sample ? ' · Sample data' : ''}
-        </p>
-      )}
+        </div>
+      </Card>
 
-      <HarvestGoalCard hive={hive} />
+      <HarvestGoalCard hive={hive} refreshToken={goalRefreshToken} />
 
       <Card>
         <CardHeader>
@@ -415,6 +479,12 @@ export default function HiveDetailPage() {
           </div>
         ) : (
           <p className="text-sm text-gray-400 mb-4">Weight state is not available yet.</p>
+        )}
+        {weightState?.weight_source && (
+          <p className="mb-3 text-xs text-gray-400">
+            Weight source: {readingSourceLabel(weightState.weight_source)}
+            {weightState.weight_updated_at ? ` | updated ${formatDateTime(weightState.weight_updated_at)}` : ''}
+          </p>
         )}
         {weightState?.max_capacity_kg != null && weightState.current_weight_kg != null
           && weightState.current_weight_kg > weightState.max_capacity_kg && (
@@ -447,7 +517,12 @@ export default function HiveDetailPage() {
               setRecalNotice('Hive weight recalibrated.')
               setRecalWeight('')
               setRecalReason('')
+              // Drop any realtime sensor override so the recalibrated weight is shown immediately,
+              // then refresh weight state, latest reading and harvest-goal progress together.
+              setLiveReading(null)
               reloadWeight()
+              reloadReading()
+              setGoalRefreshToken(token => token + 1)
             } catch (err) {
               setRecalError(apiClient.errorMessage(err))
             } finally {
@@ -473,6 +548,36 @@ export default function HiveDetailPage() {
         loading={observationsLoading}
         error={observationsError}
       />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Device History</CardTitle>
+          <Activity size={18} className="text-honey-500" />
+        </CardHeader>
+        {eventsLoading && deviceEvents.length === 0 && <p className="text-sm text-gray-400">Loading device history...</p>}
+        {eventsError && <p className="text-sm text-red-600">{eventsError}</p>}
+        {!eventsLoading && !eventsError && deviceEvents.length === 0 && <p className="text-sm text-gray-400">No device history yet. Events appear after provisioning, heartbeats, telemetry, or connectivity changes.</p>}
+        {deviceEvents.length > 0 && (
+          <div className="space-y-2">
+            {deviceEvents.map(ev => (
+              <div key={ev.id} className="flex items-start justify-between gap-3 rounded-xl bg-gray-50 p-3 text-sm">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${ev.severity === 'error' ? 'bg-red-100 text-red-700' : ev.severity === 'warning' ? 'bg-amber-100 text-amber-700' : 'bg-sage-100 text-sage-700'}`}>{ev.severity}</span>
+                    <span className="font-medium text-gray-800">{ev.event_type.replace(/_/g, ' ')}</span>
+                    <span className="text-[11px] text-gray-400">{ev.source}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-gray-600">{ev.message || 'No description'}</p>
+                </div>
+                <div className="shrink-0 text-right text-xs text-gray-400">
+                  <div>{timeAgo(ev.recorded_at || ev.event_time || '')}</div>
+                  <div>{formatDateTime(ev.recorded_at || ev.event_time || new Date().toISOString())}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {openings.length > 0 && (
         <Card>
@@ -526,3 +631,7 @@ export default function HiveDetailPage() {
     </div>
   )
 }
+
+
+
+

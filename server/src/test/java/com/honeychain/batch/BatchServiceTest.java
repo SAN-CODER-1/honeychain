@@ -162,6 +162,7 @@ class BatchServiceTest {
         row.put("created_at", OffsetDateTime.parse("2026-11-20T10:00:00Z"));
         row.put("updated_at", OffsetDateTime.parse("2026-11-20T10:00:00Z"));
         row.put("is_sample", Boolean.TRUE);
+        row.put("source_hive_id", "44444444-4444-4444-8444-444444444444");
         row.put("source_hive_code", "HIVE-001");
         row.put("harvest_date", LocalDate.parse("2026-11-20"));
         row.put("quality_status", "SAMPLE-NORMAL");

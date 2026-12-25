@@ -15,8 +15,9 @@ import {
   StatCard, Card, CardHeader, CardTitle, Badge, Skeleton, EmptyState,
   ErrorBanner, NoDataSourceLabel, SampleDataBadge,
 } from '@/components/ui'
-import { formatDate, timeAgo, formatTemp, formatHumidity, formatWeight, formatDateTime, formatOrDash } from '@/lib/utils'
+import { formatDate, timeAgo, formatTemp, formatHumidity, formatWeight, formatDateTime, formatOrDash, isActiveBatchStatus, isHarvestReadyStatus } from '@/lib/utils'
 import type { Hive } from '@/lib/supabase'
+import { useApiary } from '@/contexts/ApiaryContext'
 import HarvestGoalCard from '@/components/harvest/HarvestGoalCard'
 
 function HiveCard({ hive }: { hive: Hive }) {
@@ -216,10 +217,18 @@ function RecentBatches() {
 export default function DashboardPage() {
   const { data: kpis, loading: kpiLoading, error: kpiError } = useDashboardKPIs()
   const { data: hives, loading: hivesLoading, error: hivesError } = useHives()
+  const { data: batches, loading: batchesLoading, error: batchesError } = useBatches()
+  const { selectedApiaryId } = useApiary()
   const productionHives = hives.filter(hive => !hive.is_sample)
   const firstHive = productionHives[0]
   const sampleCount = hives.length - productionHives.length
-  const noAggregate = { direction: 'neutral' as const, label: 'no aggregate available' }
+  const apiaryHiveIds = new Set(hives.map(hive => hive.id))
+  const scopedBatches = selectedApiaryId
+    ? batches.filter(batch => batch.source_hive_id != null && apiaryHiveIds.has(batch.source_hive_id))
+    : batches
+  const activeBatches = scopedBatches.filter(batch => isActiveBatchStatus(batch.status)).length
+  const harvestReady = scopedBatches.filter(batch => isHarvestReadyStatus(batch.status)).length
+  const verifiedBatches = scopedBatches.filter(batch => batch.blockchain_status.toLowerCase() === 'verified').length
 
   return (
     <div className="space-y-8">
@@ -231,6 +240,7 @@ export default function DashboardPage() {
 
       {hivesError && <ErrorBanner message={hivesError} />}
       {kpiError && <ErrorBanner message={kpiError} />}
+      {batchesError && <ErrorBanner message={batchesError} />}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -242,9 +252,9 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <StatCard label="Critical Hives"   value={kpis.criticalHives}    icon={<XCircle size={18} />}      color="red"   loading={kpiLoading} />
-        <StatCard label="Active Batches"   value="—" icon={<Activity size={18} />}  color="honey" loading={kpiLoading} trend={noAggregate} />
-        <StatCard label="Harvest Ready"    value="—" icon={<TrendingUp size={18} />} color="sage"  loading={kpiLoading} trend={noAggregate} />
-        <StatCard label="Verified Batches" value="—" icon={<ShieldCheck size={18} />} color="sky" loading={kpiLoading} trend={noAggregate} />
+        <StatCard label="Active Batches"   value={activeBatches} icon={<Activity size={18} />}  color="honey" loading={batchesLoading} trend={{ direction: 'neutral', label: `${scopedBatches.length} total` }} />
+        <StatCard label="Harvest Ready"    value={harvestReady} icon={<TrendingUp size={18} />} color="sage"  loading={batchesLoading} trend={{ direction: 'neutral', label: 'not yet packaged' }} />
+        <StatCard label="Verified Batches" value={verifiedBatches} icon={<ShieldCheck size={18} />} color="sky" loading={batchesLoading} trend={{ direction: 'neutral', label: 'fingerprint verified' }} />
       </div>
 
       {/* Main content */}

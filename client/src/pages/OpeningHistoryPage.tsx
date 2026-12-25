@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { useHiveOpenings, useHives } from '@/hooks/useData'
+import type { Hive } from '@/lib/supabase'
 import { Card, CardHeader, CardTitle, Badge, Select, PageHeader, EmptyState, ErrorBanner, Skeleton } from '@/components/ui'
 import { formatDate } from '@/lib/utils'
 import {
@@ -47,7 +48,7 @@ export default function OpeningHistoryPage() {
       <div className="flex items-center gap-3">
         <Select value={selectedHive} onChange={e => setSelectedHive(e.target.value)}>
           <option value="">All Hives</option>
-          {hives.map(h => <option key={h.id} value={h.id}>{h.hive_code} – {h.name}</option>)}
+          {hives.map((h: Hive) => <option key={h.id} value={h.id}>{h.hive_code} – {h.name}</option>)}
         </Select>
       </div>
 
@@ -123,7 +124,7 @@ export default function OpeningHistoryPage() {
               </thead>
               <tbody className="divide-y divide-gray-50">
                 {openings.map(o => {
-                  const hive = hives.find(h => h.id === o.hive_id)
+                  const hive = hives.find((h: Hive) => h.id === o.hive_id)
                   return (
                     <tr key={o.id} className="hover:bg-honey-50 transition-colors">
                       <td className="px-4 py-3 text-sm font-medium text-gray-800">{hive?.hive_code ?? '—'}</td>

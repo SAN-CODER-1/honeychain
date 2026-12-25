@@ -97,9 +97,11 @@ public class BlockchainService {
         jdbc.sql("""
                 INSERT INTO public.batch_events (batch_id, event_type, description, event_data, source, actor_id)
                 VALUES (:b, 'blockchain', 'Data snapshot hashed and queued for blockchain anchoring.',
-                        CAST(:d AS jsonb), 'user', CAST(:u AS uuid))
+                        jsonb_build_object('blockchain_record_id', CAST(:r AS text), 'data_hash', CAST(:h AS text)),
+                        'user', CAST(:u AS uuid))
                 """).param("b", batchId)
-                .param("d", "{\"blockchain_record_id\":\"" + recordId + "\",\"data_hash\":\"" + hash + "\"}")
+                .param("r", recordId.toString())
+                .param("h", hash)
                 .param("u", userId).update();
 
         return Map.of("blockchain_record_id", recordId, "data_hash", hash, "snapshot_version", version);

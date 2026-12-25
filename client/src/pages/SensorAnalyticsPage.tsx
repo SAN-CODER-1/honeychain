@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { useHives, useSensorReadings, readingSourceLabel } from '@/hooks/useData'
+import type { Hive } from '@/lib/supabase'
 import {
   Card, CardHeader, CardTitle, Select, PageHeader, EmptyState,
   Skeleton, ErrorBanner, NoDataSourceLabel,
@@ -167,7 +168,7 @@ export default function SensorAnalyticsPage() {
       ) : (
         <div className="flex flex-wrap gap-3 items-center">
           <Select value={hiveId} onChange={e => setSelectedHive(e.target.value)}>
-            {hives.map(h => <option key={h.id} value={h.id}>{h.hive_code} – {h.name}</option>)}
+            {hives.map((h: Hive) => <option key={h.id} value={h.id}>{h.hive_code} – {h.name}</option>)}
           </Select>
           <div className="flex gap-1">
             {TIME_FILTERS.map(f => (

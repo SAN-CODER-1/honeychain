@@ -15,6 +15,12 @@ import VerifyBatchPage from '@/pages/VerifyBatchPage'
 import SignInPage from '@/pages/SignInPage'
 import ProfilePage from '@/pages/ProfilePage'
 import HarvestSessionPage from '@/pages/HarvestSessionPage'
+import HiveMapPage from '@/pages/HiveMapPage'
+import AIInsightsPage from '@/pages/AIInsightsPage'
+import BlockchainRecordsPage from '@/pages/BlockchainRecordsPage'
+import QrVerificationPage from '@/pages/QrVerificationPage'
+import ReportsPage from '@/pages/ReportsPage'
+import SettingsPage from '@/pages/SettingsPage'
 
 function ProtectedLayout() {
   const { session, loading } = useAuth()
@@ -49,9 +55,15 @@ function App() {
               <Route path="harvest-sessions/:sessionId" element={<HarvestSessionPage />} />
               <Route path="batches" element={<BatchesPage />} />
               <Route path="batches/:batchId" element={<BatchDetailPage />} />
+              <Route path="hive-map" element={<HiveMapPage />} />
               <Route path="analytics/sensors" element={<SensorAnalyticsPage />} />
               <Route path="analytics/curing" element={<CuringAnalyticsPage />} />
               <Route path="openings" element={<OpeningHistoryPage />} />
+              <Route path="ai-insights" element={<AIInsightsPage />} />
+              <Route path="blockchain" element={<BlockchainRecordsPage />} />
+              <Route path="qr" element={<QrVerificationPage />} />
+              <Route path="reports" element={<ReportsPage />} />
+              <Route path="settings" element={<SettingsPage />} />
               <Route path="profile" element={<ProfilePage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>

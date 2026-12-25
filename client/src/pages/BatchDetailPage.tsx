@@ -4,12 +4,13 @@ import {
   ArrowLeft, QrCode, Scale, Calendar, Hexagon, Package, CheckCircle, Link2,
   ShieldCheck,
 } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
 import { useBatchDetail } from '@/hooks/useData'
 import {
   Card, CardHeader, CardTitle, Badge, Skeleton, EmptyState,
   PageHeader, ErrorBanner, SampleDataBadge,
 } from '@/components/ui'
-import { formatDate, formatDateTime, formatWeight, formatOrDash } from '@/lib/utils'
+import { formatDate, formatDateTime, formatWeight, formatOrDash, generateBatchQR } from '@/lib/utils'
 import type {
   BatchBlockchainDto, BatchEventDto, BatchHarvestDto, BatchQualityDto,
 } from '@/types/api'
@@ -206,23 +207,37 @@ function BlockchainPanel({ blockchain }: { blockchain?: BatchBlockchainDto | nul
   )
 }
 
-function QRPanel({ status }: { status?: string | null }) {
+function QRPanel({ status, batchCode }: { status?: string | null; batchCode: string }) {
   const generated = (status ?? '').toLowerCase() === 'generated'
+  const verifyUrl = generateBatchQR(batchCode)
 
   return (
     <div className="flex flex-col items-center gap-4 text-center py-6">
-      <div className="w-14 h-14 rounded-2xl bg-honey-50 flex items-center justify-center">
-        <QrCode size={28} className="text-honey-600" />
+      <div className="rounded-2xl border border-honey-100 bg-white p-4 shadow-sm">
+        <QRCodeSVG
+          value={verifyUrl}
+          size={196}
+          bgColor="#ffffff"
+          fgColor="#111827"
+          title={`QR code for ${batchCode} public verification`}
+        />
       </div>
-      <div>
-        <p className="font-semibold text-gray-800">{generated ? 'QR available' : 'QR pending'}</p>
+      <div className="max-w-md">
+        <p className="font-semibold text-gray-800">Public verification QR</p>
         <p className="mt-1 text-sm text-gray-500">
-          {generated
-            ? 'QR generation is reported by the API. A scannable code does not confirm blockchain verification.'
-            : 'No QR code has been generated for this batch. QR presence is not a verification result.'}
+          Scan to open the public verification page for {batchCode}. A scannable code does not confirm blockchain verification.
         </p>
       </div>
-      <Badge variant="default">{qrStatusLabel(status)}</Badge>
+      <a
+        href={verifyUrl}
+        className="text-sm font-medium text-honey-700 hover:text-honey-800 underline break-all"
+      >
+        {verifyUrl}
+      </a>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <Badge variant="default">{qrStatusLabel(status)}</Badge>
+        <Badge variant="warning">{generated ? 'QR available' : 'Generated on demand'}</Badge>
+      </div>
     </div>
   )
 }
@@ -328,14 +343,14 @@ export default function BatchDetailPage() {
             {tab === 'harvests' && 'Linked Harvests'}
             {tab === 'quality' && 'Quality Records'}
             {tab === 'blockchain' && 'Blockchain Proof'}
-            {tab === 'qr' && 'QR Status'}
+            {tab === 'qr' && 'QR & Public Verification'}
           </CardTitle>
         </CardHeader>
         {tab === 'journey' && <JourneyPanel events={batch.events ?? []} />}
         {tab === 'harvests' && <HarvestsPanel harvests={batch.harvests ?? []} />}
         {tab === 'quality' && <QualityPanel quality={batch.quality} />}
         {tab === 'blockchain' && <BlockchainPanel blockchain={batch.blockchain} />}
-        {tab === 'qr' && <QRPanel status={batch.qr_status} />}
+        {tab === 'qr' && <QRPanel status={batch.qr_status} batchCode={batch.batch_code} />}
       </Card>
     </div>
   )

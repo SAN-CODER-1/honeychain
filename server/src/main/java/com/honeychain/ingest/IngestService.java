@@ -28,7 +28,7 @@ public class IngestService {
         this.provisioning = provisioning;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = org.springframework.web.server.ResponseStatusException.class)
     public void recordReading(ReadingRequest r, String token) {
         Device d = auth.authenticate(r.deviceCode(), token);
         Timestamp at = Timestamp.from(r.recordedAt() != null ? r.recordedAt() : Instant.now());
@@ -41,7 +41,7 @@ public class IngestService {
             throw ex;
         }
 
-        jdbc.sql("""
+        int inserted = jdbc.sql("""
                 INSERT INTO public.sensor_readings
                     (device_id, hive_id, temperature, humidity, weight_kg, door_open, recorded_at,
                      message_id, sequence)
@@ -54,9 +54,14 @@ public class IngestService {
                 .param("msg", r.messageId()).param("seq", r.sequence())
                 .update();
 
+        // Duplicate/replayed readings should not mutate hive weight or door state again.
+        if (inserted == 0) {
+            return;
+        }
+
         // Reconcile the hive's managed weight with the accepted sensor reading. A fresh
-        // reading replaces the harvest-adjusted value only when it is physically valid;
-        // the harvest adjustment audit trail is preserved separately.
+        // reading replaces the harvest-adjusted value only when it is physically valid
+        // and not older than the latest recorded weight.
         if (r.weightKg() != null) {
             jdbc.sql("""
                     UPDATE public.hives
@@ -65,6 +70,7 @@ public class IngestService {
                         weight_source = 'sensor',
                         updated_at = now()
                     WHERE id = CAST(:h AS uuid)
+                      AND (weight_updated_at IS NULL OR weight_updated_at <= CAST(:at AS timestamptz))
                     """)
                     .param("w", r.weightKg()).param("at", at).param("h", d.hiveId())
                     .update();
@@ -164,6 +170,9 @@ public class IngestService {
                 SET last_seen_at = NOW(),
                     status = CASE WHEN status IN ('inactive', 'offline') THEN 'active' ELSE status END
                 WHERE id = :id
+                  AND (status IN ('inactive', 'offline')
+                       OR last_seen_at IS NULL
+                       OR last_seen_at < NOW() - INTERVAL '30 seconds')
                 """).param("id", d.id()).update();
     }
 

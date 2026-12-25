@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/apiClient'
 
 interface AuthContextType {
   session: Session | null
@@ -58,6 +59,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     setError(null)
+    invalidateCache()
     const { error: signOutError } = await supabase.auth.signOut()
     if (signOutError) {
       setError(signOutError.message)

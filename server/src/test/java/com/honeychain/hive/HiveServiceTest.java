@@ -31,6 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -38,6 +40,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 /** Plain unit tests: the JdbcClient chain is faked, no real datasource is contacted. */
 @ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class HiveServiceTest {
 
     private static final String OWNER_FILTER = "a.created_by = CAST(:uid AS uuid)";
@@ -179,6 +182,63 @@ class HiveServiceTest {
     }
 
     @Test
+    void latestReadingAndHiveQueriesPreferManagedWeightOverStaleSensorReadings() {
+        assertThat(HiveService.LATEST_AGGREGATE_SQL)
+                .contains("h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')")
+                .contains("h.weight_updated_at >= s.window_start")
+                .contains(OWNER_FILTER);
+        assertThat(HiveService.LATEST_RAW_SQL)
+                .contains("h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')")
+                .contains("h.weight_updated_at >= r.recorded_at")
+                .contains(OWNER_FILTER);
+        assertThat(HiveService.MANAGED_WEIGHT_SQL)
+                .contains("h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')")
+                .contains(OWNER_FILTER);
+        assertThat(HiveService.LIST_HIVES_SQL)
+                .contains("THEN h.current_weight_kg")
+                .contains("THEN h.weight_source")
+                .contains(OWNER_FILTER);
+        assertThat(HiveService.HIVE_BY_ID_SQL)
+                .contains("THEN h.current_weight_kg")
+                .contains("THEN h.weight_source")
+                .contains(OWNER_FILTER);
+    }
+
+    @Test
+    void recalibrationClearsStaleHarvestGoalThresholdsWithOwnershipFilter() {
+        assertThat(HiveService.CLEAR_STALE_GOAL_EVENTS_SQL)
+                .contains("DELETE FROM public.hive_harvest_goal_events")
+                .contains("g.status = 'active'")
+                .contains(OWNER_FILTER);
+    }
+
+    @Test
+    void recalibrationRejectsWeightAboveConfiguredCapacity() {
+        assertThatThrownBy(() -> service.recalibrateWeight(
+                hiveId, new BigDecimal("60"), "sensor drift", uid))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> assertThat(((ResponseStatusException) error).getStatusCode())
+                        .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY));
+    }
+
+    @Test
+    void recalibrationUpdatesWeightAndWritesAdjustmentLedger() {
+        HiveDtos.WeightState state = service.recalibrateWeight(
+                hiveId, new BigDecimal("30"), "sensor drift", uid);
+
+        assertThat(state.currentWeightKg()).isEqualByComparingTo("30");
+        assertThat(state.weightSource()).isEqualTo("manual_reconciliation");
+        assertThat(sqls).anySatisfy(sql -> {
+            assertThat(sql).contains("INSERT INTO public.hive_weight_adjustments");
+            assertThat(sql).contains("'recalibration'");
+        });
+        assertThat(sqls).anySatisfy(sql -> {
+            assertThat(sql).contains("DELETE FROM public.hive_harvest_goal_events");
+            assertThat(sql).contains(OWNER_FILTER);
+        });
+    }
+
+    @Test
     void observationsAreScopedLimitedAndAlwaysAdvisory() {
         HiveDtos.Observations result = service.observations(hiveId, uid);
 
@@ -220,7 +280,27 @@ class HiveServiceTest {
             });
             return mapped;
         });
+        when(spec.query(any(Class.class))).thenAnswer(invocation -> {
+            JdbcClient.MappedQuerySpec<Object> mapped = mock(JdbcClient.MappedQuerySpec.class);
+            when(mapped.optional()).thenAnswer(ignored ->
+                    java.util.Optional.ofNullable(scalarFor(sql)));
+            return mapped;
+        });
+        JdbcClient.ResultQuerySpec result = mock(JdbcClient.ResultQuerySpec.class);
+        when(result.listOfRows()).thenAnswer(ignored -> rowsFor(sql));
+        when(spec.query()).thenReturn(result);
+        when(spec.update()).thenReturn(1);
         return spec;
+    }
+
+    private Object scalarFor(String sql) {
+        if (sql.contains("SELECT max_capacity_kg")) {
+            return new BigDecimal("50");
+        }
+        if (sql.contains("SELECT current_weight_kg")) {
+            return new BigDecimal("28.4");
+        }
+        return null;
     }
 
     private List<Map<String, Object>> rowsFor(String sql) {
@@ -232,6 +312,9 @@ class HiveServiceTest {
         }
         if (sql.contains("ai_observations")) {
             return List.of(observationRow());
+        }
+        if (sql.contains("baseline_weight_kg")) {
+            return List.of(weightStateRow());
         }
         if (sql.contains("apiary_name")) {
             return List.of(hiveRow());
@@ -307,6 +390,18 @@ class HiveServiceTest {
         row.put("model_version", "SAMPLE-DATA-v1");
         row.put("observed_at", OffsetDateTime.parse("2026-11-28T08:00:00Z"));
         row.put("is_sample", Boolean.TRUE);
+        return row;
+    }
+
+    private Map<String, Object> weightStateRow() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", hiveId.toString());
+        row.put("max_capacity_kg", new BigDecimal("50"));
+        row.put("current_weight_kg", new BigDecimal("30"));
+        row.put("baseline_weight_kg", new BigDecimal("25"));
+        row.put("harvested_weight_kg", BigDecimal.ZERO);
+        row.put("weight_updated_at", OffsetDateTime.parse("2026-12-24T10:00:00Z"));
+        row.put("weight_source", "manual_reconciliation");
         return row;
     }
 

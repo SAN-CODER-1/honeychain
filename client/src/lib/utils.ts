@@ -121,3 +121,14 @@ export function formatOrDash(value: number | null | undefined, formatter: (value
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
   return formatter(value)
 }
+
+/** Batches still in production (not yet packaged/dispatched/archived). */
+export function isHarvestReadyStatus(status?: string | null): boolean {
+  const normalized = (status ?? '').toLowerCase()
+  return !['packaged', 'dispatched', 'completed', 'archived', 'cancelled'].includes(normalized)
+}
+
+export function isActiveBatchStatus(status?: string | null): boolean {
+  const normalized = (status ?? '').toLowerCase()
+  return !['dispatched', 'completed', 'archived', 'cancelled'].includes(normalized)
+}

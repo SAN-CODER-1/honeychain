@@ -33,12 +33,13 @@ function stateBadgeVariant(state?: string): 'healthy' | 'warning' | 'critical' |
 interface HarvestGoalCardProps {
   hive: Hive
   compact?: boolean
+  refreshToken?: number
 }
 
 /** Live goal progress. All figures shown here are estimates until confirmed by the farmer. */
-export default function HarvestGoalCard({ hive, compact = false }: HarvestGoalCardProps) {
+export default function HarvestGoalCard({ hive, compact = false, refreshToken = 0 }: HarvestGoalCardProps) {
   const navigate = useNavigate()
-  const { data, loading, error, reload } = useHarvestGoal(hive.id)
+  const { data, loading, error, reload } = useHarvestGoal(hive.id, refreshToken)
   const [editing, setEditing] = useState(false)
   const [target, setTarget] = useState('10')
   const [baseline, setBaseline] = useState('')

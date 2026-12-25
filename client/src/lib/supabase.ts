@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js'
+﻿import { createClient } from '@supabase/supabase-js'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
 const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string
@@ -92,8 +92,11 @@ export interface Hive {
   created_at: string
   is_sample?: boolean
   apiary?: Apiary
+  device_id?: string | null
   device_status?: string | null
   last_seen_at?: string | null
+  last_heartbeat_at?: string | null
+  last_telemetry_at?: string | null
 }
 
 export interface SensorReading {
@@ -183,3 +186,4 @@ export interface CameraImage {
   storage_path: string
   captured_at: string
 }
+

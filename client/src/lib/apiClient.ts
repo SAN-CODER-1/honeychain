@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase'
+﻿import { supabase } from '@/lib/supabase'
 import type { ApiErrorBody } from '@/types/api'
 
 const rawApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
@@ -30,7 +30,7 @@ async function getAccessToken(): Promise<string | null> {
   return data.session?.access_token ?? null
 }
 
-async function request<T>(method: 'GET' | 'POST' | 'PUT', path: string, options: RequestOptions = {}): Promise<T> {
+async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, options: RequestOptions = {}): Promise<T> {
   const base = path.startsWith('http://') || path.startsWith('https://')
     ? path
     : `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`
@@ -84,25 +84,76 @@ async function request<T>(method: 'GET' | 'POST' | 'PUT', path: string, options:
   return await response.json() as T
 }
 
+// Short-lived GET cache with in-flight deduplication. Several components mount
+// hooks that request the same endpoint at the same time; sharing the promise
+// prevents duplicate requests without keeping data stale for long.
+const GET_CACHE_TTL_MS = 5000
+const getCache = new Map<string, { expiresAt: number; promise: Promise<unknown> }>()
+
+function cacheKey(path: string, params?: QueryParams): string {
+  if (!params) return path
+  const query = Object.entries(params)
+    .filter(([, value]) => value !== null && value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+    .join('&')
+  return query ? `${path}?${query}` : path
+}
+
+export function invalidateCache(pathPrefix?: string): void {
+  if (!pathPrefix) {
+    getCache.clear()
+    return
+  }
+  for (const key of [...getCache.keys()]) {
+    if (key.startsWith(pathPrefix)) getCache.delete(key)
+  }
+}
+
 /**
  * The only browser REST client for the Spring Boot API. It reads the Supabase
  * session (never a service-role key) and sends it as a bearer token.
  */
 export function get<T>(path: string, params?: QueryParams): Promise<T> {
-  return request<T>('GET', path, { params })
+  const key = cacheKey(path, params)
+  const now = Date.now()
+  const cached = getCache.get(key)
+  if (cached && cached.expiresAt > now) return cached.promise as Promise<T>
+
+  const promise = request<T>('GET', path, { params }).catch(err => {
+    getCache.delete(key)
+    throw err
+  })
+  getCache.set(key, { expiresAt: now + GET_CACHE_TTL_MS, promise })
+  return promise
 }
 
 /** Authorized create/action calls. Secrets are never sent by browser code. */
 export function post<T>(path: string, body: unknown): Promise<T> {
-  return request<T>('POST', path, { body })
+  return request<T>('POST', path, { body }).then(result => {
+    invalidateCache()
+    return result
+  })
 }
 
 /** Authorized profile updates only; callers must not send role/id/email. */
 export function put<T>(path: string, body: unknown): Promise<T> {
-  return request<T>('PUT', path, { body })
+  return request<T>('PUT', path, { body }).then(result => {
+    invalidateCache()
+    return result
+  })
+}
+
+export function del<T>(path: string): Promise<T> {
+  return request<T>('DELETE', path).then(result => {
+    invalidateCache()
+    return result
+  })
 }
 
 export function errorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message
   return 'Unable to load data. Please try again.'
 }
+
+

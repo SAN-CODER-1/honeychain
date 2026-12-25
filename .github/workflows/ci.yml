@@ -28,8 +28,8 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Run unit tests (DB smoke test excluded in CI)
-        run: mvn -B test -Dtest='!DatabaseConnectivitySmokeTest'
+      - name: Run unit tests (integration tests excluded in CI)
+        run: mvn -B test -DexcludedGroups=integration
 
       - name: Package
         run: mvn -B package -DskipTests
@@ -69,7 +69,7 @@ jobs:
             echo "Skipping: Supabase secrets not configured."
             exit 0
           fi
-          mvn -B test -Dtest='DatabaseConnectivitySmokeTest'
+          mvn -B test -Dgroups=integration
 
   frontend:
     name: Frontend (React/Vite)
@@ -93,6 +93,9 @@ jobs:
 
       - name: Lint
         run: npm run lint
+
+      - name: Unit tests
+        run: npm run test
 
       - name: Type check + build
         env:

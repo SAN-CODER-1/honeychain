@@ -5,9 +5,9 @@ spring:
   datasource:
     # Supabase Session pooler (IPv4). Credentials come from the environment only.
     # See README.md section 2 and .env.example. Never commit real values here.
-    url: '${DB_URL:jdbc:postgresql://aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require}'
-    username: '${DB_USER:postgres.nuuvvnnwliixuuulzvdn}'
-    password: '${DB_PASSWORD:JbeKw6LA$Fj*5Gf}'
+    url: '${DB_URL}'
+    username: '${DB_USER}'
+    password: '${DB_PASSWORD}'
     hikari:
       maximum-pool-size: 5
   jackson:

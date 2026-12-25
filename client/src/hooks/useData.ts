@@ -12,7 +12,7 @@ import type {
   BatchSummaryDto, BatchesResponse, BatchDetailDto, PublicVerificationDto,
   HarvestGoalProgressResponse, HarvestGoalUpsertRequest, HarvestBaselineResetRequest,
   StartHarvestResponse, HarvestSessionResponse, HarvestConfirmationResponse,
-  HiveWeightStateDto,
+  HiveWeightStateDto, ApiariesResponse, CreateHiveRequest,
 } from '@/types/api'
 
 // The live backend has no producer for bee activity, so it is never invented.
@@ -25,9 +25,12 @@ export type LiveReading = Omit<SensorReading, 'temperature' | 'humidity' | 'weig
   sample_count?: number | null
 }
 
-export function readingSourceLabel(source?: string): string {
+export function readingSourceLabel(source?: string | null): string {
   if (source === 'aggregate') return '10-min aggregate'
   if (source === 'raw') return 'raw'
+  if (source === 'manual_reconciliation') return 'manual recalibration'
+  if (source === 'harvest_adjustment') return 'confirmed harvest adjustment'
+  if (source === 'sensor') return 'sensor'
   return 'unknown source'
 }
 
@@ -51,8 +54,11 @@ function toUiHive(dto: HiveDto): Hive {
     installed_at: dto.installed_at ?? '',
     created_at: dto.installed_at ?? '',
     is_sample: dto.is_sample ?? false,
+    device_id: dto.device_id,
     device_status: dto.device_status,
     last_seen_at: dto.last_seen_at,
+    last_heartbeat_at: dto.last_heartbeat_at ?? null,
+    last_telemetry_at: dto.last_telemetry_at ?? null,
     apiary: {
       id: dto.apiary_id,
       name: dto.apiary_name,
@@ -100,23 +106,17 @@ export function useApiaries() {
     setLoading(true)
     setError(null)
 
-    // The ownership-scoped hive list is the only approved apiary source in
-    // Module 1. Apiaries without a hive are intentionally not listed.
-    apiClient.get<HivesResponse>('/api/hives')
+    // Ownership-scoped apiary list, including apiaries that do not have a hive yet.
+    apiClient.get<ApiariesResponse>('/api/apiaries')
       .then(response => {
         if (cancelled) return
-        const apiaries = new Map<string, Apiary>()
-        response.hives.forEach(hive => {
-          if (apiaries.has(hive.apiary_id)) return
-          apiaries.set(hive.apiary_id, {
-            id: hive.apiary_id,
-            name: hive.apiary_name,
-            location: hive.location ?? '',
-            description: '',
-            created_at: hive.installed_at ?? '',
-          })
-        })
-        setData([...apiaries.values()])
+        setData(response.apiaries.map(apiary => ({
+          id: apiary.id,
+          name: apiary.name,
+          location: apiary.location ?? '',
+          description: apiary.description ?? '',
+          created_at: apiary.created_at ?? '',
+        })))
       })
       .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
       .finally(() => { if (!cancelled) setLoading(false) })
@@ -157,18 +157,24 @@ export function useHives() {
     data,
     loading,
     error,
-    reload: () => setReloadKey(key => key + 1),
+    reload: () => {
+      apiClient.invalidateCache('/api/hives')
+      setReloadKey(key => key + 1)
+    },
   }
 }
 
-// ─── Single Hive ──────────────────────────────────────────────────────────────
-export function useHive(hiveId: string | undefined) {
+// ??? Single Hive (polls so device connectivity/status stays fresh) ??????????
+export function useHive(hiveId: string | undefined, options?: { refreshMs?: number }) {
   const [data, setData] = useState<Hive | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const refreshMs = options?.refreshMs ?? 0
 
   useEffect(() => {
     let cancelled = false
+    let inFlight = false
 
     if (!hiveId || !isUuid(hiveId)) {
       setData(null)
@@ -177,27 +183,36 @@ export function useHive(hiveId: string | undefined) {
       return
     }
 
-    setLoading(true)
-    setError(null)
-    apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
-      .then(response => { if (!cancelled) setData(toUiHive(response)) })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
+    const load = (showLoading: boolean) => {
+      if (inFlight) return
+      inFlight = true
+      if (showLoading) setLoading(true)
+      setError(null)
+      apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
+        .then(response => { if (!cancelled) setData(toUiHive(response)) })
+        .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
+        .finally(() => { inFlight = false; if (!cancelled) setLoading(false) })
+    }
 
-    return () => { cancelled = true }
-  }, [hiveId])
+    load(true)
+    const timer = refreshMs > 0 ? window.setInterval(() => load(false), refreshMs) : null
+    return () => { cancelled = true; if (timer) window.clearInterval(timer) }
+  }, [hiveId, refreshKey, refreshMs])
 
-  return { data, loading, error }
+  return { data, loading, error, reload: () => setRefreshKey(k => k + 1) }
 }
 
-// ─── Latest Sensor Reading ────────────────────────────────────────────────────
-export function useLatestReading(hiveId: string | undefined) {
+// ??? Latest Sensor Reading (polls so latest reading/status stays fresh) ?????
+export function useLatestReading(hiveId: string | undefined, options?: { refreshMs?: number }) {
   const [data, setData] = useState<LiveReading | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const refreshMs = options?.refreshMs ?? 0
 
   useEffect(() => {
     let cancelled = false
+    let inFlight = false
 
     if (!hiveId || !isUuid(hiveId)) {
       setData(null)
@@ -206,23 +221,28 @@ export function useLatestReading(hiveId: string | undefined) {
       return
     }
 
-    setLoading(true)
-    setError(null)
-    apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
-      .then(response => {
-        if (cancelled) return
-        setData(response.latest_reading ? toLiveReading(response.latest_reading, hiveId) : null)
-      })
-      .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
-      .finally(() => { if (!cancelled) setLoading(false) })
+    const load = (showLoading: boolean) => {
+      if (inFlight) return
+      inFlight = true
+      if (showLoading) setLoading(true)
+      setError(null)
+      apiClient.get<HiveDto>(`/api/hives/${encodeURIComponent(hiveId)}`)
+        .then(response => {
+          if (cancelled) return
+          setData(response.latest_reading ? toLiveReading(response.latest_reading, hiveId) : null)
+        })
+        .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
+        .finally(() => { inFlight = false; if (!cancelled) setLoading(false) })
+    }
 
-    return () => { cancelled = true }
-  }, [hiveId])
+    load(true)
+    const timer = refreshMs > 0 ? window.setInterval(() => load(false), refreshMs) : null
+    return () => { cancelled = true; if (timer) window.clearInterval(timer) }
+  }, [hiveId, refreshKey, refreshMs])
 
-  return { data, loading, error }
+  return { data, loading, error, reload: () => setRefreshKey(k => k + 1) }
 }
 
-// ─── Sensor Readings (time-range) ─────────────────────────────────────────────
 export function recalibrateHiveWeight(hiveId: string, weightKg: number, reason?: string) {
   return apiClient.post<HiveWeightStateDto>(
     `/api/hives/${encodeURIComponent(hiveId)}/weight/recalibrate`,
@@ -392,6 +412,10 @@ export function useHiveObservations(hiveId?: string) {
 }
 
 // ─── Honey batches ────────────────────────────────────────────────────────────
+export function createHive(body: CreateHiveRequest): Promise<HiveDto> {
+  return apiClient.post<HiveDto>('/api/hives', body)
+}
+
 export function useBatches() {
   const [data, setData] = useState<BatchSummaryDto[]>([])
   const [loading, setLoading] = useState(true)
@@ -544,7 +568,7 @@ export function useDashboardKPIs() {
 }
 
 // ─── Harvest goals and farmer-confirmed sessions ────────────────────────────
-export function useHarvestGoal(hiveId: string | undefined) {
+export function useHarvestGoal(hiveId: string | undefined, externalRefreshKey = 0) {
   const [data, setData] = useState<HarvestGoalProgressResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -565,7 +589,7 @@ export function useHarvestGoal(hiveId: string | undefined) {
       .catch(err => { if (!cancelled) setError(apiClient.errorMessage(err)) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [hiveId, reloadKey])
+  }, [hiveId, reloadKey, externalRefreshKey])
 
   return {
     data,

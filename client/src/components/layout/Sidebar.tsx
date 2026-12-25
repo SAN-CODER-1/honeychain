@@ -53,8 +53,11 @@ const navItems: NavItem[] = [
 
 function NavItemComponent({ item, depth = 0 }: { item: NavItem; depth?: number }) {
   const location = useLocation()
+  const currentPath = `${location.pathname}${location.search}`
   const hasChildren = item.children && item.children.length > 0
-  const isChildActive = hasChildren && item.children!.some(c => c.to && location.pathname === c.to)
+  const isChildActive = hasChildren && item.children!.some(c => c.to && (
+    c.to.includes('?') ? currentPath === c.to : location.pathname === c.to
+  ))
   const [open, setOpen] = useState(isChildActive)
 
   if (hasChildren) {
@@ -84,13 +87,17 @@ function NavItemComponent({ item, depth = 0 }: { item: NavItem; depth?: number }
     )
   }
 
+  const to = item.to!
+  const active = to.includes('?')
+    ? currentPath === to
+    : location.pathname === to || (to !== '/' && location.pathname.startsWith(`${to}/`))
+
   return (
     <NavLink
-      to={item.to!}
-      end={item.to === '/'}
-      className={({ isActive }) => cn(
+      to={to}
+      className={cn(
         'flex items-center gap-3 px-3 py-2.5 rounded-xl text-gray-600 hover:bg-honey-50 hover:text-honey-700 font-medium transition-all duration-150 text-sm',
-        isActive && 'bg-honey-100 text-honey-700 font-semibold',
+        active && 'bg-honey-100 text-honey-700 font-semibold',
         depth > 0 && 'py-2 text-xs',
       )}
     >

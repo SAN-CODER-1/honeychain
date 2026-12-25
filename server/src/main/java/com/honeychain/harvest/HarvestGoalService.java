@@ -90,6 +90,14 @@ public class HarvestGoalService {
             ) w
             """;
 
+    static final String MANAGED_WEIGHT_SQL = """
+            SELECT h.current_weight_kg, h.weight_updated_at, h.weight_source
+            FROM public.hives h
+            JOIN public.apiaries a ON a.id = h.apiary_id
+            WHERE h.id = CAST(:id AS uuid)
+              AND a.created_by = CAST(:uid AS uuid)
+            """;
+
     static final String ACTIVE_SESSION_SQL = """
             SELECT s.id
             FROM public.harvest_sessions s
@@ -434,14 +442,39 @@ public class HarvestGoalService {
                     .param("id", hiveId).param("uid", uid)
                     .query().listOfRows().stream().findFirst().orElse(null);
         }
-        if (row == null) {
-            return new WeightSnapshot(null, null, 0, null);
+        WeightSnapshot sensor = row == null
+                ? new WeightSnapshot(null, null, 0, null)
+                : new WeightSnapshot(
+                        decimal(row.get("smoothed_weight_kg")),
+                        instant(row.get("recorded_at")),
+                        intValue(row.get("sample_count")),
+                        string(row.get("source")));
+        return managedWeightOverride(hiveId, uid, sensor);
+    }
+
+    /**
+     * A manual recalibration or confirmed harvest adjustment is authoritative until a newer
+     * accepted sensor reading arrives (ingest switches weight_source back to 'sensor').
+     */
+    private WeightSnapshot managedWeightOverride(UUID hiveId, String uid, WeightSnapshot sensor) {
+        Map<String, Object> managed = jdbc.sql(MANAGED_WEIGHT_SQL)
+                .param("id", hiveId).param("uid", uid)
+                .query().listOfRows().stream().findFirst().orElse(null);
+        if (managed == null) {
+            return sensor;
         }
-        return new WeightSnapshot(
-                decimal(row.get("smoothed_weight_kg")),
-                instant(row.get("recorded_at")),
-                intValue(row.get("sample_count")),
-                string(row.get("source")));
+        BigDecimal current = decimal(managed.get("current_weight_kg"));
+        Instant updatedAt = instant(managed.get("weight_updated_at"));
+        String source = string(managed.get("weight_source"));
+        if (current == null || updatedAt == null
+                || (!"manual_reconciliation".equals(source) && !"harvest_adjustment".equals(source))) {
+            return sensor;
+        }
+        if (sensor.weight() != null && sensor.recordedAt() != null
+                && updatedAt.isBefore(sensor.recordedAt())) {
+            return sensor;
+        }
+        return new WeightSnapshot(current, updatedAt, 1, source);
     }
 
     private UUID activeSession(UUID hiveId, String uid) {

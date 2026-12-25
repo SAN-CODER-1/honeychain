@@ -49,12 +49,29 @@ public class HiveService {
                    d.id AS device_id, d.status AS device_status, d.last_seen_at,
                    COALESCE(h.notes, '') LIKE '%[SAMPLE-DATA]%'
                        OR COALESCE(a.description, '') LIKE '%[SAMPLE-DATA]%' AS is_sample,
-                   COALESCE(agg.recorded_at, raw.recorded_at) AS recorded_at,
+                   COALESCE(agg.recorded_at, raw.recorded_at,
+                       CASE WHEN h.current_weight_kg IS NOT NULL
+                                  AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                                  AND h.weight_updated_at IS NOT NULL
+                            THEN h.weight_updated_at END) AS recorded_at,
                    COALESCE(agg.temperature, raw.temperature) AS temperature,
                    COALESCE(agg.humidity, raw.humidity) AS humidity,
-                   COALESCE(agg.weight, raw.weight) AS weight,
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND (COALESCE(agg.recorded_at, raw.recorded_at) IS NULL
+                                  OR h.weight_updated_at >= COALESCE(agg.recorded_at, raw.recorded_at))
+                        THEN h.current_weight_kg
+                        ELSE COALESCE(agg.weight, raw.weight) END AS weight,
                    COALESCE(agg.door_open, raw.door_open) AS door_open,
-                   CASE WHEN agg.recorded_at IS NOT NULL THEN 'aggregate' ELSE raw.source END AS source
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND (COALESCE(agg.recorded_at, raw.recorded_at) IS NULL
+                                  OR h.weight_updated_at >= COALESCE(agg.recorded_at, raw.recorded_at))
+                        THEN h.weight_source
+                        WHEN agg.recorded_at IS NOT NULL THEN 'aggregate'
+                        ELSE raw.source END AS source
             FROM public.hives h
             JOIN public.apiaries a ON a.id = h.apiary_id
             LEFT JOIN LATERAL (
@@ -91,12 +108,29 @@ public class HiveService {
                    d.id AS device_id, d.status AS device_status, d.last_seen_at,
                    COALESCE(h.notes, '') LIKE '%[SAMPLE-DATA]%'
                        OR COALESCE(a.description, '') LIKE '%[SAMPLE-DATA]%' AS is_sample,
-                   COALESCE(agg.recorded_at, raw.recorded_at) AS recorded_at,
+                   COALESCE(agg.recorded_at, raw.recorded_at,
+                       CASE WHEN h.current_weight_kg IS NOT NULL
+                                  AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                                  AND h.weight_updated_at IS NOT NULL
+                            THEN h.weight_updated_at END) AS recorded_at,
                    COALESCE(agg.temperature, raw.temperature) AS temperature,
                    COALESCE(agg.humidity, raw.humidity) AS humidity,
-                   COALESCE(agg.weight, raw.weight) AS weight,
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND (COALESCE(agg.recorded_at, raw.recorded_at) IS NULL
+                                  OR h.weight_updated_at >= COALESCE(agg.recorded_at, raw.recorded_at))
+                        THEN h.current_weight_kg
+                        ELSE COALESCE(agg.weight, raw.weight) END AS weight,
                    COALESCE(agg.door_open, raw.door_open) AS door_open,
-                   CASE WHEN agg.recorded_at IS NOT NULL THEN 'aggregate' ELSE raw.source END AS source
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND (COALESCE(agg.recorded_at, raw.recorded_at) IS NULL
+                                  OR h.weight_updated_at >= COALESCE(agg.recorded_at, raw.recorded_at))
+                        THEN h.weight_source
+                        WHEN agg.recorded_at IS NOT NULL THEN 'aggregate'
+                        ELSE raw.source END AS source
             FROM public.hives h
             JOIN public.apiaries a ON a.id = h.apiary_id
             LEFT JOIN LATERAL (
@@ -129,8 +163,20 @@ public class HiveService {
 
     public static final String LATEST_AGGREGATE_SQL = """
             SELECT s.window_start AS recorded_at, s.temperature_avg AS temperature,
-                   s.humidity_avg AS humidity, s.weight_avg_kg AS weight,
-                   s.last_door_open AS door_open, 'aggregate' AS source
+                   s.humidity_avg AS humidity,
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND h.weight_updated_at >= s.window_start
+                        THEN h.current_weight_kg
+                        ELSE s.weight_avg_kg END AS weight,
+                   s.last_door_open AS door_open,
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND h.weight_updated_at >= s.window_start
+                        THEN h.weight_source
+                        ELSE 'aggregate' END AS source
             FROM public.sensor_10min_aggregates s
             JOIN public.hives h ON h.id = s.hive_id
             JOIN public.apiaries a ON a.id = h.apiary_id
@@ -141,14 +187,51 @@ public class HiveService {
             """;
 
     public static final String LATEST_RAW_SQL = """
-            SELECT r.recorded_at, r.temperature, r.humidity, r.weight_kg AS weight,
-                   r.door_open, 'raw' AS source
+            SELECT r.recorded_at, r.temperature, r.humidity,
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND h.weight_updated_at >= r.recorded_at
+                        THEN h.current_weight_kg
+                        ELSE r.weight_kg END AS weight,
+                   r.door_open,
+                   CASE WHEN h.current_weight_kg IS NOT NULL
+                             AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+                             AND h.weight_updated_at IS NOT NULL
+                             AND h.weight_updated_at >= r.recorded_at
+                        THEN h.weight_source
+                        ELSE 'raw' END AS source
             FROM public.sensor_readings r
             JOIN public.hives h ON h.id = r.hive_id
             JOIN public.apiaries a ON a.id = h.apiary_id
             WHERE h.id = CAST(:id AS uuid)
               AND a.created_by = CAST(:uid AS uuid)
             ORDER BY r.recorded_at DESC
+            LIMIT 1
+            """;
+
+    public static final String CLEAR_STALE_GOAL_EVENTS_SQL = """
+            DELETE FROM public.hive_harvest_goal_events e
+            USING public.hive_harvest_goals g, public.hives h, public.apiaries a
+            WHERE e.goal_id = g.id
+              AND g.hive_id = h.id
+              AND h.apiary_id = a.id
+              AND h.id = CAST(:id AS uuid)
+              AND a.created_by = CAST(:uid AS uuid)
+              AND g.status = 'active'
+            """;
+
+    public static final String MANAGED_WEIGHT_SQL = """
+            SELECT h.weight_updated_at AS recorded_at, NULL::numeric AS temperature,
+                   NULL::numeric AS humidity, h.current_weight_kg AS weight,
+                   NULL::boolean AS door_open, h.weight_source AS source
+            FROM public.hives h
+            JOIN public.apiaries a ON a.id = h.apiary_id
+            WHERE h.id = CAST(:id AS uuid)
+              AND a.created_by = CAST(:uid AS uuid)
+              AND h.current_weight_kg IS NOT NULL
+              AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
+              AND h.weight_updated_at IS NOT NULL
             LIMIT 1
             """;
 
@@ -343,6 +426,56 @@ public class HiveService {
                 .query(HIVE_MAPPER).list();
     }
 
+    @Transactional
+    public Hive create(HiveDtos.CreateRequest req, String uid) {
+        UUID apiary = jdbc.sql("""
+                SELECT id FROM public.apiaries
+                WHERE id = CAST(:id AS uuid) AND created_by = CAST(:uid AS uuid)
+                """)
+                .param("id", req.apiaryId())
+                .param("uid", uid)
+                .query(UUID.class).list().stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Apiary not found"));
+
+        String hiveCode = req.hiveCode().trim();
+        boolean duplicate = jdbc.sql("SELECT 1 FROM public.hives WHERE lower(hive_code) = lower(:code) LIMIT 1")
+                .param("code", hiveCode)
+                .query(Integer.class).list().stream().findFirst().isPresent();
+        if (duplicate) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Hive code already exists");
+        }
+
+        String status = req.status() == null || req.status().isBlank() ? "healthy" : req.status();
+        UUID id;
+        try {
+            id = jdbc.sql("""
+                    INSERT INTO public.hives
+                        (apiary_id, hive_code, name, status, hive_type, installation_date, notes, max_capacity_kg)
+                    VALUES
+                        (CAST(:apiaryId AS uuid), :hiveCode, :name, :status, :hiveType, :installationDate, :notes, :maxCapacityKg)
+                    RETURNING id
+                    """)
+                    .param("apiaryId", apiary)
+                    .param("hiveCode", hiveCode)
+                    .param("name", req.name().trim())
+                    .param("status", status)
+                    .param("hiveType", blankToNull(req.hiveType()))
+                    .param("installationDate", req.installationDate())
+                    .param("notes", blankToNull(req.notes()))
+                    .param("maxCapacityKg", req.maxCapacityKg())
+                    .query(UUID.class).single();
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Hive code already exists");
+        }
+        return get(id, uid);
+    }
+
+    private static String blankToNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     public Hive get(UUID id, String uid) {
         return findOwnedHive(id, uid);
     }
@@ -410,7 +543,11 @@ public class HiveService {
                         .param("id", hiveId).param("uid", uid)
                         .query(READING_MAPPER).list().stream()
                         .findFirst()
-                        .orElse(null));
+                        .orElseGet(() -> jdbc.sql(MANAGED_WEIGHT_SQL)
+                                .param("id", hiveId).param("uid", uid)
+                                .query(READING_MAPPER).list().stream()
+                                .findFirst()
+                                .orElse(null)));
     }
 
     static int clampLimit(int limit) {
@@ -465,6 +602,11 @@ public class HiveService {
                 .param("reason", reason == null ? "Manual recalibration" : reason)
                 .param("uid", uid)
                 .update();
+
+        // Threshold alerts recorded against the previous (now corrected) weight are stale.
+        // They are recomputed lazily from the recalibrated weight the next time progress is read.
+        jdbc.sql(CLEAR_STALE_GOAL_EVENTS_SQL)
+                .param("id", id).param("uid", uid).update();
 
         return weightState(id, uid);
     }

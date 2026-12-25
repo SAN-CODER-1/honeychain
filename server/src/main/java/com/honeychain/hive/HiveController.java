@@ -42,6 +42,13 @@ public class HiveController {
         return Map.of("hives", service.list(subject(jwt)));
     }
 
+    @PostMapping
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.CREATED)
+    public Hive create(@Valid @RequestBody HiveDtos.CreateRequest body,
+                       @AuthenticationPrincipal Jwt jwt) {
+        return service.create(body, subject(jwt));
+    }
+
     @GetMapping("/summary")
     public Summary summary(@AuthenticationPrincipal Jwt jwt) {
         return service.summary(subject(jwt));

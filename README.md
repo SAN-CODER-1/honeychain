@@ -125,7 +125,7 @@ npm run build
 
 ## Database
 
-SQL migrations live in `database/`. Apply them through the Supabase SQL Editor or Supabase CLI in order. See `honeychain-server/README.md` for migration details and RLS guidance.
+SQL migrations live in `database/`. Apply them through the Supabase SQL Editor or Supabase CLI in order. See `server/README.md` for migration details and RLS guidance.
 
 ## Docker deployment
 

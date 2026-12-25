@@ -1,7 +1,7 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, Search, Hexagon, Radio, Link2 } from 'lucide-react'
-import { useHives, useLatestReading } from '@/hooks/useData'
+import { Plus, Search, Hexagon, Radio, Link2, X } from 'lucide-react'
+import { createHive, useApiaries, useHives, useLatestReading } from '@/hooks/useData'
 import { claimDevice, useDiscoveredDevices } from '@/hooks/useDeviceProvisioning'
 import {
   Card, Badge, Button, Input, Select, PageHeader, Skeleton, EmptyState,
@@ -185,6 +185,174 @@ function DiscoveredSensorCard({
   )
 }
 
+function AddHiveDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const { data: apiaries, loading: apiariesLoading, error: apiariesError } = useApiaries()
+  const [apiaryId, setApiaryId] = useState('')
+  const [hiveCode, setHiveCode] = useState('')
+  const [name, setName] = useState('')
+  const [status, setStatus] = useState('healthy')
+  const [hiveType, setHiveType] = useState('')
+  const [installationDate, setInstallationDate] = useState('')
+  const [maxCapacityKg, setMaxCapacityKg] = useState('')
+  const [notes, setNotes] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setFormError(null)
+    if (!apiaryId) {
+      setFormError('Choose an apiary for this hive.')
+      return
+    }
+    if (!hiveCode.trim() || !name.trim()) {
+      setFormError('Hive code and name are required.')
+      return
+    }
+    let capacity: number | null = null
+    if (maxCapacityKg.trim() !== '') {
+      capacity = Number(maxCapacityKg)
+      if (!Number.isFinite(capacity) || capacity <= 0) {
+        setFormError('Max capacity must be greater than zero.')
+        return
+      }
+    }
+    setBusy(true)
+    try {
+      await createHive({
+        apiary_id: apiaryId,
+        hive_code: hiveCode.trim(),
+        name: name.trim(),
+        status,
+        hive_type: hiveType.trim() || undefined,
+        installation_date: installationDate || null,
+        notes: notes.trim() || null,
+        max_capacity_kg: capacity,
+      })
+      onCreated()
+      onClose()
+    } catch (err) {
+      setFormError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-hive-title"
+        className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-card-hover border border-honey-100 p-6"
+      >
+        <div className="flex items-start justify-between gap-3 mb-4">
+          <div>
+            <h2 id="add-hive-title" className="font-display font-bold text-xl text-gray-900">Add Hive</h2>
+            <p className="text-sm text-gray-500 mt-1">Register a new hive in one of your apiaries.</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close add hive dialog" className="text-gray-400 hover:text-gray-600">
+            <X size={18} />
+          </button>
+        </div>
+
+        {apiariesError && <ErrorBanner message={apiariesError} />}
+        <form onSubmit={submit} className="space-y-4">
+          <div>
+            <label htmlFor="add-hive-apiary" className="block text-xs font-medium text-gray-500 mb-1">Apiary</label>
+            <Select
+              id="add-hive-apiary"
+              value={apiaryId}
+              onChange={event => setApiaryId(event.target.value)}
+              className="w-full"
+              disabled={apiariesLoading}
+              required
+            >
+              <option value="">{apiariesLoading ? 'Loading apiaries…' : 'Choose an apiary'}</option>
+              {apiaries.map(apiary => (
+                <option key={apiary.id} value={apiary.id}>{apiary.name}</option>
+              ))}
+            </Select>
+            {!apiariesLoading && apiaries.length === 0 && (
+              <p className="mt-1 text-xs text-amber-700">No apiaries are available for this account yet.</p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="add-hive-code" className="block text-xs font-medium text-gray-500 mb-1">Hive code</label>
+              <Input id="add-hive-code" value={hiveCode} onChange={event => setHiveCode(event.target.value)} placeholder="e.g. HIVE-005" maxLength={64} required />
+            </div>
+            <div>
+              <label htmlFor="add-hive-name" className="block text-xs font-medium text-gray-500 mb-1">Name</label>
+              <Input id="add-hive-name" value={name} onChange={event => setName(event.target.value)} placeholder="e.g. North Orchard Hive" maxLength={120} required />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="add-hive-status" className="block text-xs font-medium text-gray-500 mb-1">Status</label>
+              <Select id="add-hive-status" value={status} onChange={event => setStatus(event.target.value)} className="w-full">
+                <option value="healthy">Healthy</option>
+                <option value="warning">Warning</option>
+                <option value="critical">Critical</option>
+                <option value="inactive">Inactive</option>
+                <option value="maintenance">Maintenance</option>
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="add-hive-type" className="block text-xs font-medium text-gray-500 mb-1">Hive type</label>
+              <Input id="add-hive-type" value={hiveType} onChange={event => setHiveType(event.target.value)} placeholder="e.g. Langstroth" maxLength={80} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="add-hive-installed" className="block text-xs font-medium text-gray-500 mb-1">Installation date</label>
+              <Input id="add-hive-installed" type="date" value={installationDate} onChange={event => setInstallationDate(event.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="add-hive-capacity" className="block text-xs font-medium text-gray-500 mb-1">Max capacity (kg)</label>
+              <Input id="add-hive-capacity" type="number" min="0.01" step="0.1" value={maxCapacityKg} onChange={event => setMaxCapacityKg(event.target.value)} placeholder="Optional" />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="add-hive-notes" className="block text-xs font-medium text-gray-500 mb-1">Notes</label>
+            <textarea
+              id="add-hive-notes"
+              value={notes}
+              onChange={event => setNotes(event.target.value)}
+              rows={3}
+              maxLength={2000}
+              placeholder="Optional notes about this hive"
+              className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-gray-900 placeholder-gray-400 text-sm focus:outline-none focus:ring-2 focus:ring-honey-400 focus:border-transparent"
+            />
+          </div>
+
+          {formError && <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{formError}</div>}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button variant="secondary" size="sm" onClick={onClose} disabled={busy}>Cancel</Button>
+            <Button type="submit" size="sm" disabled={busy || apiariesLoading || apiaries.length === 0}>
+              {busy ? 'Creating…' : 'Create hive'}
+            </Button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
 export default function HivesPage() {
   const { data: hives, loading, error, reload: reloadHives } = useHives()
   const {
@@ -196,15 +364,16 @@ export default function HivesPage() {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('all')
   const [sortBy, setSortBy] = useState<string>('code')
+  const [addOpen, setAddOpen] = useState(false)
 
   const filtered = hives
-    .filter(h => {
+    .filter((h: Hive) => {
       const q = search.toLowerCase()
       const matchSearch = !q || h.hive_code.toLowerCase().includes(q) || h.name.toLowerCase().includes(q)
       const matchStatus = statusFilter === 'all' || h.status === statusFilter
       return matchSearch && matchStatus
     })
-    .sort((a, b) => {
+    .sort((a: Hive, b: Hive) => {
       if (sortBy === 'code') return a.hive_code.localeCompare(b.hive_code)
       if (sortBy === 'status') return a.status.localeCompare(b.status)
       return 0
@@ -217,11 +386,15 @@ export default function HivesPage() {
         title="Hives"
         description={`${hives.length} hives across all apiaries`}
         actions={
-          <Button size="sm">
+          <Button size="sm" onClick={() => setAddOpen(true)}>
             <Plus size={16} /> Add Hive
           </Button>
         }
       />
+
+      {addOpen && (
+        <AddHiveDialog onClose={() => setAddOpen(false)} onCreated={reloadHives} />
+      )}
 
       {/* Live unassigned sensors discovered through the ESP32 provisioning flow. */}
       <Card className="border-honey-200 bg-honey-50/40">
@@ -283,7 +456,7 @@ export default function HivesPage() {
       {/* Status summary */}
       <div className="flex gap-3 flex-wrap">
         {['healthy', 'warning', 'critical', 'inactive'].map(status => {
-          const count = hives.filter(h => h.status === status).length
+          const count = hives.filter((h: Hive) => h.status === status).length
           const variant = (status === 'healthy' ? 'healthy' : status === 'warning' ? 'warning' : status === 'critical' ? 'critical' : 'inactive') as 'healthy' | 'warning' | 'critical' | 'inactive'
           return (
             <button
@@ -305,7 +478,7 @@ export default function HivesPage() {
         <EmptyState icon={<Hexagon size={48} />} title="No hives found" description="Try adjusting your search or filters" />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map(hive => <HiveCard key={hive.id} hive={hive as Hive & { apiary?: { name: string } }} />)}
+          {filtered.map((hive: Hive) => <HiveCard key={hive.id} hive={hive as Hive & { apiary?: { name: string } }} />)}
         </div>
       )}
     </div>
