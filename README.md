@@ -172,7 +172,7 @@ This dashboard shows only live harvest-goal data or an explicit empty state; ill
 - Rotate the database password that was previously committed in `application.yml`.
 - Enable RLS on all public tables.
 - Set `CORS_ALLOWED_ORIGINS` to your public frontend origin if calling the backend directly.
-- The blockchain outbox worker is not included; implement it separately if needed.
+- The blockchain outbox worker is included but disabled by default; enable it with `honeychain.blockchain.enabled=true`, `POLYGON_AMOY_RPC_URL`, `POLYGON_CONTRACT_ADDRESS`, and `POLYGON_SIGNER_PRIVATE_KEY`.
 - Use a reverse proxy (nginx/traefik) with TLS in front of the containers.
 
 ## License

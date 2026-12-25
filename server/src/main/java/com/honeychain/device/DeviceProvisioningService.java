@@ -1,6 +1,7 @@
 package com.honeychain.device;
 
 import com.honeychain.common.DeviceAuthService;
+import com.honeychain.device.DeviceEventService;
 import com.honeychain.device.DeviceProvisioningDtos.BootstrapRequest;
 import com.honeychain.device.DeviceProvisioningDtos.BootstrapResponse;
 import com.honeychain.device.DeviceProvisioningDtos.ClaimRequest;
@@ -44,10 +45,12 @@ public class DeviceProvisioningService {
 
     private final JdbcClient jdbc;
     private final DeviceAuthService deviceAuth;
+    private final DeviceEventService events;
 
-    public DeviceProvisioningService(JdbcClient jdbc, DeviceAuthService deviceAuth) {
+    public DeviceProvisioningService(JdbcClient jdbc, DeviceAuthService deviceAuth, DeviceEventService events) {
         this.jdbc = jdbc;
         this.deviceAuth = deviceAuth;
+        this.events = events;
     }
 
     @Transactional
@@ -77,9 +80,18 @@ public class DeviceProvisioningService {
         if ("revoked".equals(registryStatus) || "retired".equals(registryStatus)) {
             throw error(HttpStatus.FORBIDDEN, "Device is no longer eligible for provisioning");
         }
-        if (registry.get("registered_device_id") != null
+        // Recovery path: factory identity is valid, but the ESP32 may have lost its one-time
+        // device token before first successful communication (common after reflashing/NVS erase).
+        // We only recover when there is no evidence the device ever communicated successfully.
+        boolean recoverable = registry.get("registered_device_id") != null
+                && List.of("assigned", "provisioned").contains(registryStatus)
+                && canRecoverLostToken(uid);
+        if (recoverable) {
+            recoverLostTokenProvisioning(uid);
+        } else if (registry.get("registered_device_id") != null
                 || List.of("assigned", "provisioned", "active").contains(registryStatus)) {
-            throw error(HttpStatus.CONFLICT, "Device has already been connected");
+            throw error(HttpStatus.CONFLICT,
+                    "Device has already been connected. Remove the sensor from the hive dashboard before re-provisioning.");
         }
 
         expireStaleSessions();
@@ -123,7 +135,7 @@ public class DeviceProvisioningService {
         jdbc.sql("""
                 UPDATE public.device_factory_registry
                 SET status = 'discovered', updated_at = now()
-                WHERE device_uid = :uid AND status = 'factory_new'
+                WHERE device_uid = :uid AND status IN ('factory_new', 'assigned', 'provisioned')
                 """)
                 .param("uid", uid)
                 .update();
@@ -201,21 +213,57 @@ public class DeviceProvisioningService {
         String hiveName = requireOwnedHive(request.hiveId(), userId);
 
         UUID deviceId;
-        try {
-            deviceId = jdbc.sql("""
-                    INSERT INTO public.devices
-                        (device_code, hive_id, device_name, status, provisioning_status,
-                         claimed_by, claimed_at)
-                    VALUES (:code, :hive, :name, 'inactive', 'assigned', :uid, now())
-                    RETURNING id
+        // Reuse existing device row only for a controlled lost-token recovery case:
+        // same UID, no successful communication, and not active/revoked.
+        UUID existingDeviceId = jdbc.sql("""
+                SELECT d.id
+                FROM public.devices d
+                JOIN public.device_factory_registry r ON r.registered_device_id = d.id
+                WHERE d.device_code = :code
+                  AND r.device_uid = :code
+                  AND d.provisioning_status IN ('assigned', 'provisioned')
+                  AND d.last_seen_at IS NULL
+                  AND d.activated_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM public.sensor_readings sr WHERE sr.device_id = d.id)
+                  AND NOT EXISTS (SELECT 1 FROM public.device_health dh WHERE dh.device_id = d.id)
+                """)
+                .param("code", uid)
+                .query(UUID.class)
+                .optional()
+                .orElse(null);
+
+        if (existingDeviceId != null) {
+            deviceId = existingDeviceId;
+            jdbc.sql("""
+                    UPDATE public.devices
+                    SET hive_id = :hive, device_name = :name, status = 'inactive',
+                        provisioning_status = 'assigned', claimed_by = :uid, claimed_at = now(),
+                        device_token_hash = NULL, pending_rotation = false, token_revoked_at = now(),
+                        updated_at = now()
+                    WHERE id = :id
                     """)
-                    .param("code", uid)
                     .param("hive", request.hiveId())
                     .param("name", clean(request.deviceName()))
                     .param("uid", userId)
-                    .query(UUID.class).single();
-        } catch (DuplicateKeyException e) {
-            throw error(HttpStatus.CONFLICT, "Device has already been connected");
+                    .param("id", deviceId)
+                    .update();
+        } else {
+            try {
+                deviceId = jdbc.sql("""
+                        INSERT INTO public.devices
+                            (device_code, hive_id, device_name, status, provisioning_status,
+                             claimed_by, claimed_at)
+                        VALUES (:code, :hive, :name, 'inactive', 'assigned', :uid, now())
+                        RETURNING id
+                        """)
+                        .param("code", uid)
+                        .param("hive", request.hiveId())
+                        .param("name", clean(request.deviceName()))
+                        .param("uid", userId)
+                        .query(UUID.class).single();
+            } catch (DuplicateKeyException e) {
+                throw error(HttpStatus.CONFLICT, "Device has already been connected. Remove it from the dashboard before re-provisioning.");
+            }
         }
 
         jdbc.sql("""
@@ -427,6 +475,35 @@ public class DeviceProvisioningService {
     @Transactional
     public RevokeResponse revoke(UUID deviceId, UUID userId) {
         requireOwnedDevice(deviceId, userId);
+        revokeOwnedDevice(deviceId);
+        return new RevokeResponse("revoked", "Sensor access has been revoked.");
+    }
+
+    /**
+     * Revokes credentials and deletes the device record so the same physical sensor UID can be
+     * bootstrapped again (operator must still know the factory secret). No secrets are returned.
+     */
+    @Transactional
+    public void removeDevice(UUID deviceId, UUID userId) {
+        requireOwnedDevice(deviceId, userId);
+        revokeOwnedDevice(deviceId);
+        jdbc.sql("""
+                UPDATE public.device_factory_registry
+                SET status = 'factory_new',
+                    registered_device_id = NULL,
+                    registered_at = NULL,
+                    updated_at = now()
+                WHERE registered_device_id = :id
+                """).param("id", deviceId).update();
+        jdbc.sql("DELETE FROM public.device_claim_sessions WHERE device_id = :id")
+                .param("id", deviceId).update();
+        jdbc.sql("DELETE FROM public.devices WHERE id = :id")
+                .param("id", deviceId).update();
+        events.record(deviceId, null, null, "DEVICE_REMOVED", "dashboard", "warning",
+                "Device was removed from dashboard and credentials revoked.", java.util.Map.of("device_id", deviceId.toString()));
+    }
+
+    private void revokeOwnedDevice(UUID deviceId) {
         jdbc.sql("""
                 UPDATE public.devices
                 SET device_token_hash = NULL, provisioning_status = 'revoked', status = 'offline',
@@ -456,7 +533,6 @@ public class DeviceProvisioningService {
                 """)
                 .param("id", deviceId)
                 .update();
-        return new RevokeResponse("revoked", "Sensor access has been revoked.");
     }
 
     /** Called only after a telemetry reading has been inserted and authenticated. */
@@ -486,6 +562,89 @@ public class DeviceProvisioningService {
                 WHERE registered_device_id = :id AND status <> 'revoked'
                 """)
                 .param("id", deviceId)
+                .update();
+    }
+
+    /**
+     * Recovery is allowed only for a claimed/provisioned device that never successfully
+     * communicated (no last_seen_at, no telemetry, no health). This covers the common case
+     * where the ESP32 lost NVS before persisting the one-time device token.
+     */
+    private boolean canRecoverLostToken(String deviceUid) {
+        return jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM public.devices d
+                    JOIN public.device_factory_registry r ON r.registered_device_id = d.id
+                    WHERE r.device_uid = :uid
+                      AND r.status IN ('assigned', 'provisioned')
+                      AND d.provisioning_status IN ('assigned', 'provisioned')
+                      AND d.last_seen_at IS NULL
+                      AND d.activated_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM public.sensor_readings sr WHERE sr.device_id = d.id)
+                      AND NOT EXISTS (SELECT 1 FROM public.device_health dh WHERE dh.device_id = d.id)
+                )
+                """)
+                .param("uid", deviceUid)
+                .query(Boolean.class)
+                .single();
+    }
+
+    /**
+     * Revokes any issued-but-lost credentials and moves the device back to a discoverable
+     * state without deleting telemetry/history. The existing device row remains linked to
+     * its hive; claim will update assignment state. Raw tokens are never returned.
+     */
+    private void recoverLostTokenProvisioning(String deviceUid) {
+        UUID deviceId = jdbc.sql("""
+                SELECT registered_device_id
+                FROM public.device_factory_registry
+                WHERE device_uid = :uid
+                """)
+                .param("uid", deviceUid)
+                .query(UUID.class)
+                .optional()
+                .orElse(null);
+        if (deviceId == null) return;
+
+        jdbc.sql("""
+                UPDATE public.devices
+                SET device_token_hash = NULL,
+                    provisioning_status = 'assigned',
+                    status = 'inactive',
+                    pending_rotation = false,
+                    token_revoked_at = now(),
+                    updated_at = now()
+                WHERE id = :id
+                  AND provisioning_status IN ('assigned', 'provisioned')
+                  AND last_seen_at IS NULL
+                """)
+                .param("id", deviceId)
+                .update();
+
+        jdbc.sql("""
+                UPDATE public.device_credentials
+                SET status = 'revoked', revoked_at = now()
+                WHERE device_id = :id AND status IN ('active', 'pending')
+                """)
+                .param("id", deviceId)
+                .update();
+
+        jdbc.sql("""
+                UPDATE public.device_claim_sessions
+                SET status = 'expired', setup_token_hash = NULL, updated_at = now()
+                WHERE device_uid = :uid
+                  AND status IN ('discovered', 'claimed', 'assigned', 'provisioned')
+                """)
+                .param("uid", deviceUid)
+                .update();
+
+        jdbc.sql("""
+                UPDATE public.device_factory_registry
+                SET status = 'factory_new', updated_at = now()
+                WHERE device_uid = :uid AND status IN ('assigned', 'provisioned', 'discovered')
+                """)
+                .param("uid", deviceUid)
                 .update();
     }
 
@@ -555,3 +714,4 @@ public class DeviceProvisioningService {
         return new ResponseStatusException(status, message);
     }
 }
+

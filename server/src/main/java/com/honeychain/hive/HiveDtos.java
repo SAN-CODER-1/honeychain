@@ -41,6 +41,8 @@ public final class HiveDtos {
             UUID deviceId,
             String deviceStatus,
             Instant lastSeenAt,
+            Instant lastHeartbeatAt,
+            Instant lastTelemetryAt,
             Reading latestReading,
             boolean isSample
     ) {}

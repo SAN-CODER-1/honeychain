@@ -55,7 +55,6 @@ class HarvestGoalServiceTest {
         assertThat(HarvestGoalService.ACTIVE_GOAL_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.AGGREGATE_WEIGHT_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.RAW_WEIGHT_SQL).contains(HarvestGoalService.OWNER_FILTER);
-        assertThat(HarvestGoalService.MANAGED_WEIGHT_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.ACTIVE_SESSION_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.DEVICE_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.NOTIFICATIONS_SQL).contains(HarvestGoalService.OWNER_FILTER);

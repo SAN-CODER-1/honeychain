@@ -120,6 +120,8 @@ public class DeviceService {
         return value;
     }
 
+
+
     private static String blankToNull(String value) {
         if (value == null) return null;
         String trimmed = value.trim();
@@ -137,3 +139,5 @@ public class DeviceService {
         return new ResponseStatusException(HttpStatus.NOT_FOUND, message);
     }
 }
+
+

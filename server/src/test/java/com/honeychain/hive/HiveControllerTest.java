@@ -277,7 +277,7 @@ class HiveControllerTest {
     private Hive hive() {
         return new Hive(hiveId, "HIVE-001", "Hive 1", apiaryId, "Test Apiary", "healthy",
                 null, LocalDate.parse("2026-01-10"), deviceId, "active",
-                Instant.parse("2026-11-28T10:00:00Z"), reading(), true);
+                Instant.parse("2026-11-28T10:00:00Z"), Instant.parse("2026-11-28T10:00:00Z"), Instant.parse("2026-11-28T10:00:00Z"), reading(), true);
     }
 
     private Reading reading() {

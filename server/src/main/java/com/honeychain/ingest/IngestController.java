@@ -1,6 +1,8 @@
 package com.honeychain.ingest;
 
 import com.honeychain.ingest.IngestDtos.HealthRequest;
+import com.honeychain.ingest.IngestDtos.HeartbeatRequest;
+import com.honeychain.ingest.IngestDtos.HeartbeatResponse;
 import com.honeychain.ingest.IngestDtos.ReadingRequest;
 import jakarta.validation.Valid;
 import java.util.Map;
@@ -32,5 +34,11 @@ public class IngestController {
                                       @RequestHeader("X-Device-Token") String token) {
         service.recordHealth(body, token);
         return Map.of("status", "ok");
+    }
+
+    @PostMapping("/heartbeat")
+    public HeartbeatResponse heartbeat(@Valid @RequestBody HeartbeatRequest body,
+                                       @RequestHeader("X-Device-Token") String token) {
+        return service.heartbeat(body, token);
     }
 }

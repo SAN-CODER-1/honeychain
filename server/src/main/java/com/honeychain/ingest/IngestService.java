@@ -2,13 +2,17 @@ package com.honeychain.ingest;
 
 import com.honeychain.common.DeviceAuthService;
 import com.honeychain.common.DeviceAuthService.Device;
+import com.honeychain.device.DeviceEventService;
 import com.honeychain.device.DeviceProvisioningService;
 import com.honeychain.ingest.IngestDtos.HealthRequest;
+import com.honeychain.ingest.IngestDtos.HeartbeatRequest;
+import com.honeychain.ingest.IngestDtos.HeartbeatResponse;
 import com.honeychain.ingest.IngestDtos.ReadingRequest;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
-import java.util.UUID;
 import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -17,15 +21,20 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class IngestService {
 
+    private static final int HEARTBEAT_SECONDS = 30;
+
     private final JdbcClient jdbc;
     private final DeviceAuthService auth;
     private final DeviceProvisioningService provisioning;
+    private final DeviceEventService events;
 
     public IngestService(JdbcClient jdbc, DeviceAuthService auth,
-                         DeviceProvisioningService provisioning) {
+                         DeviceProvisioningService provisioning,
+                         DeviceEventService events) {
         this.jdbc = jdbc;
         this.auth = auth;
         this.provisioning = provisioning;
+        this.events = events;
     }
 
     @Transactional(noRollbackFor = org.springframework.web.server.ResponseStatusException.class)
@@ -50,18 +59,19 @@ public class IngestService {
                 """)
                 .param("dev", d.id()).param("hive", d.hiveId())
                 .param("t", r.temperature()).param("h", r.humidity())
-                .param("w", r.weightKg()).param("door", r.doorOpen()).param("at", at)
-                .param("msg", r.messageId()).param("seq", r.sequence())
+                .param("w", r.weightKg()).param("door", r.doorOpen())
+                .param("at", at).param("msg", r.messageId()).param("seq", r.sequence())
                 .update();
 
-        // Duplicate/replayed readings should not mutate hive weight or door state again.
+        // Duplicate/replayed readings must not mutate hive weight, device state or door events.
         if (inserted == 0) {
             return;
         }
 
         // Reconcile the hive's managed weight with the accepted sensor reading. A fresh
-        // reading replaces the harvest-adjusted value only when it is physically valid
-        // and not older than the latest recorded weight.
+        // reading replaces the harvest-adjusted value only when it is physically valid;
+        // the harvest adjustment audit trail is preserved separately. Older buffered
+        // readings must never overwrite a newer recorded weight.
         if (r.weightKg() != null) {
             jdbc.sql("""
                     UPDATE public.hives
@@ -76,8 +86,10 @@ public class IngestService {
                     .update();
         }
 
-        touchDevice(d);
+        touchTelemetry(d);
         provisioning.activateOnFirstReading(d.id());
+        events.recordIfNoRecent(d.id(), "TELEMETRY_RECEIVED", 300, "backend", "info",
+                "Telemetry received from device.", Map.of("device_code", r.deviceCode()), r.deviceCode(), d.hiveId());
 
         if (r.doorOpen() != null) {
             detectDoorTransition(d, r.doorOpen(), at);
@@ -90,33 +102,24 @@ public class IngestService {
         jdbc.sql("""
                 INSERT INTO public.hive_events
                     (hive_id, event_type, description, event_data, source, occurred_at)
-                VALUES
-                    (CAST(:hive AS uuid), 'weight_anomaly',
-                     'Sensor weight reading flagged as physically invalid.',
-                     jsonb_build_object('weight_kg', CAST(:w AS numeric),
-                                       'max_capacity_kg', CAST(:c AS numeric),
-                                       'device_id', CAST(:dev AS uuid),
-                                       'reason', CAST(:reason AS text)),
-                     'device', CAST(:at AS timestamptz))
+                VALUES (CAST(:hive AS uuid), 'WEIGHT_ANOMALY',
+                        'Sensor weight reading flagged as physically invalid.',
+                        jsonb_build_object(
+                            'weight_kg', CAST(:w AS numeric),
+                            'max_capacity_kg', CAST(:c AS numeric),
+                            'device_id', CAST(:dev AS text),
+                            'reason', CAST(:reason AS text)),
+                        'device', CAST(:at AS timestamptz))
                 """)
-                .param("hive", hiveId).param("w", weight).param("c", maxCapacity)
-                .param("dev", deviceId).param("reason", reason).param("at", occurredAt)
+                .param("hive", hiveId)
+                .param("dev", deviceId.toString())
+                .param("w", weight)
+                .param("c", maxCapacity)
+                .param("reason", reason == null ? "Invalid hive weight reading" : reason)
+                .param("at", occurredAt)
                 .update();
     }
 
-    /** Returns the configured maximum holding capacity for a hive, or null when unset. */
-    public BigDecimal maxCapacityForHive(UUID hiveId) {
-        return jdbc.sql("SELECT max_capacity_kg FROM public.hives WHERE id = CAST(:id AS uuid)")
-                .param("id", hiveId)
-                .query(BigDecimal.class)
-                .optional()
-                .orElse(null);
-    }
-
-    /**
-     * Validates an incoming weight reading. Negative, non-finite or capacity-exceeding
-     * values are never silently accepted.
-     */
     public static void validateWeight(BigDecimal weight, BigDecimal maxCapacity) {
         if (weight == null) {
             return;
@@ -134,14 +137,16 @@ public class IngestService {
         }
     }
 
-    /** True when a weight is physically acceptable for the configured capacity. */
-    public static boolean isValidWeight(BigDecimal weight, BigDecimal maxCapacity) {
-        try {
-            validateWeight(weight, maxCapacity);
-            return true;
-        } catch (org.springframework.web.server.ResponseStatusException ex) {
-            return false;
-        }
+    private BigDecimal maxCapacityForHive(UUID hiveId) {
+        return jdbc.sql("""
+                SELECT COALESCE(max_capacity_kg, 60) AS max_capacity_kg
+                FROM public.hives
+                WHERE id = :hive
+                """)
+                .param("hive", hiveId)
+                .query(BigDecimal.class)
+                .optional()
+                .orElse(new BigDecimal("60"));
     }
 
     @Transactional
@@ -161,49 +166,120 @@ public class IngestService {
                 .param("up", h.uptimeSeconds()).param("st", h.deviceStatus()).param("at", at)
                 .update();
 
-        touchDevice(d);
+        touchHeartbeat(d);
+        events.recordIfNoRecent(d.id(), "DEVICE_HEALTH_UPDATED", 300, "backend", "info",
+                "Device health snapshot received.", Map.of("device_code", h.deviceCode()), h.deviceCode(), d.hiveId());
     }
 
-    private void touchDevice(Device d) {
+    @Transactional
+    public HeartbeatResponse heartbeat(HeartbeatRequest req, String token) {
+        Device d = auth.authenticate(req.deviceCode(), token);
+        touchHeartbeat(d);
+        provisioning.activateOnFirstReading(d.id());
+        // Do not record an event for every heartbeat; record a sparse liveness marker.
+        events.recordIfNoRecent(d.id(), "HEARTBEAT_RECEIVED", 300, "backend", "info",
+                "Authenticated heartbeat received.", Map.of(
+                        "device_code", req.deviceCode(),
+                        "firmware_version", req.firmwareVersion() == null ? "" : req.firmwareVersion()
+                ), req.deviceCode(), d.hiveId());
+        return new HeartbeatResponse("ok", Instant.now(), HEARTBEAT_SECONDS);
+    }
+
+    private void touchTelemetry(Device d) {
+        recordConnectionIfNeeded(d);
+        // Only mark connected when the device is in an active provisioning state.
+        // Revoked/removed devices must never be resurrected by late telemetry.
         jdbc.sql("""
                 UPDATE public.devices
                 SET last_seen_at = NOW(),
-                    status = CASE WHEN status IN ('inactive', 'offline') THEN 'active' ELSE status END
+                    last_telemetry_at = NOW(),
+                    status = CASE
+                        WHEN provisioning_status = 'revoked' THEN status
+                        WHEN status IN ('inactive', 'offline') THEN 'active'
+                        ELSE status
+                    END
                 WHERE id = :id
+                  AND (provisioning_status IS NULL OR provisioning_status <> 'revoked')
                   AND (status IN ('inactive', 'offline')
                        OR last_seen_at IS NULL
                        OR last_seen_at < NOW() - INTERVAL '30 seconds')
                 """).param("id", d.id()).update();
     }
 
-    /** Uses device_state to open/close a hive_openings row only when the door state changes. */
-    private void detectDoorTransition(Device d, boolean doorOpen, Timestamp at) {
-        Boolean previous = jdbc.sql("SELECT last_door_open FROM public.device_state WHERE device_id = :id FOR UPDATE")
+    private void touchHeartbeat(Device d) {
+        recordConnectionIfNeeded(d);
+        jdbc.sql("""
+                UPDATE public.devices
+                SET last_seen_at = NOW(),
+                    last_heartbeat_at = NOW(),
+                    status = CASE
+                        WHEN provisioning_status = 'revoked' THEN status
+                        WHEN status IN ('inactive', 'offline') THEN 'active'
+                        ELSE status
+                    END
+                WHERE id = :id
+                  AND (provisioning_status IS NULL OR provisioning_status <> 'revoked')
+                  AND (status IN ('inactive', 'offline')
+                       OR last_seen_at IS NULL
+                       OR last_seen_at < NOW() - INTERVAL '30 seconds')
+                """).param("id", d.id()).update();
+    }
+
+    private void recordConnectionIfNeeded(Device d) {
+        Boolean wasOffline = jdbc.sql("""
+                SELECT (last_seen_at IS NULL OR last_seen_at < now() - interval '2 minutes')
+                FROM public.devices WHERE id = :id
+                """)
                 .param("id", d.id())
                 .query(Boolean.class)
-                .optional().orElse(null);
+                .optional()
+                .orElse(true);
+        if (Boolean.TRUE.equals(wasOffline)) {
+            String type = jdbc.sql("SELECT CASE WHEN last_seen_at IS NULL THEN 'DEVICE_CONNECTED' ELSE 'DEVICE_RECONNECTED' END FROM public.devices WHERE id = :id")
+                    .param("id", d.id()).query(String.class).optional().orElse("DEVICE_CONNECTED");
+            events.record(d.id(), null, d.hiveId(), type, "backend", "info",
+                    "Device communication resumed (authenticated request received).",
+                    Map.of("source", "ingest"));
+        }
+    }
 
+    /**
+     * Uses device_state to close the previous open event and insert a new one.
+     * If the door is still closed after a previous open, we close the open record.
+     */
+    private void detectDoorTransition(Device d, boolean doorOpen, Timestamp at) {
+        var prev = jdbc.sql("SELECT last_door_open FROM public.device_state WHERE device_id = :d")
+                .param("d", d.id()).query(Boolean.class).optional();
+
+        boolean wasOpen = prev.orElse(false);
+
+        // upsert device_state
         jdbc.sql("""
                 INSERT INTO public.device_state (device_id, last_door_open, updated_at)
-                VALUES (:id, :open, NOW())
-                ON CONFLICT (device_id) DO UPDATE
-                SET last_door_open = EXCLUDED.last_door_open, updated_at = NOW()
-                """).param("id", d.id()).param("open", doorOpen).update();
+                VALUES (:d, :open, NOW())
+                ON CONFLICT (device_id) DO UPDATE SET last_door_open = :open, updated_at = NOW()
+                """).param("d", d.id()).param("open", doorOpen).update();
 
-        boolean wasOpen = Boolean.TRUE.equals(previous);
+        // opening edge: false -> true
         if (doorOpen && !wasOpen) {
-            // unique partial index idx_one_opening_per_device guards against duplicates
             jdbc.sql("""
                     INSERT INTO public.hive_openings (hive_id, device_id, opening_type, opened_at)
-                    VALUES (:hive, :dev, 'sensor_detected', :at)
-                    ON CONFLICT DO NOTHING
-                    """).param("hive", d.hiveId()).param("dev", d.id()).param("at", at).update();
-        } else if (!doorOpen && wasOpen) {
+                    VALUES (:h, :d, 'manual', :at)
+                    """).param("h", d.hiveId()).param("d", d.id()).param("at", at).update();
+        }
+
+        // closing edge: true -> false -> close the last open interval
+        if (!doorOpen && wasOpen) {
             jdbc.sql("""
                     UPDATE public.hive_openings
-                    SET closed_at = GREATEST(:at, opened_at)
-                    WHERE device_id = :dev AND closed_at IS NULL
-                    """).param("dev", d.id()).param("at", at).update();
+                    SET closed_at = :at,
+                        duration_seconds = EXTRACT(EPOCH FROM (:at::timestamptz - opened_at))::int
+                    WHERE id = (
+                        SELECT id FROM public.hive_openings
+                        WHERE hive_id = :h AND closed_at IS NULL
+                        ORDER BY opened_at DESC LIMIT 1
+                    )
+                    """).param("at", at).param("h", d.hiveId()).update();
         }
     }
 }

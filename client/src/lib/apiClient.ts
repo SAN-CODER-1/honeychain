@@ -128,10 +128,31 @@ export function get<T>(path: string, params?: QueryParams): Promise<T> {
   return promise
 }
 
+function invalidateForMutation(path: string): void {
+  const segments = path.split('?')[0].split('/').filter(Boolean)
+  const apiIndex = segments.indexOf('api')
+  const resource = apiIndex >= 0 && segments[apiIndex + 1]
+    ? `/api/${segments[apiIndex + 1]}`
+    : null
+
+  // Non-API or unrecognised paths keep the conservative full clear.
+  if (!resource) {
+    invalidateCache()
+    return
+  }
+
+  const prefixes = new Set<string>([resource])
+  // Harvest/batch mutations also affect hive summaries, weights, and goals.
+  if (resource === '/api/harvest-sessions' || resource === '/api/batches' || resource === '/api/harvests') {
+    prefixes.add('/api/hives')
+  }
+  prefixes.forEach(prefix => invalidateCache(prefix))
+}
+
 /** Authorized create/action calls. Secrets are never sent by browser code. */
 export function post<T>(path: string, body: unknown): Promise<T> {
   return request<T>('POST', path, { body }).then(result => {
-    invalidateCache()
+    invalidateForMutation(path)
     return result
   })
 }
@@ -139,14 +160,14 @@ export function post<T>(path: string, body: unknown): Promise<T> {
 /** Authorized profile updates only; callers must not send role/id/email. */
 export function put<T>(path: string, body: unknown): Promise<T> {
   return request<T>('PUT', path, { body }).then(result => {
-    invalidateCache()
+    invalidateForMutation(path)
     return result
   })
 }
 
 export function del<T>(path: string): Promise<T> {
   return request<T>('DELETE', path).then(result => {
-    invalidateCache()
+    invalidateForMutation(path)
     return result
   })
 }

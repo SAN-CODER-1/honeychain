@@ -9,7 +9,7 @@ spring:
     username: '${DB_USER}'
     password: '${DB_PASSWORD}'
     hikari:
-      maximum-pool-size: 5
+      maximum-pool-size: 10
   jackson:
     property-naming-strategy: SNAKE_CASE   # ESP32/dashboard send snake_case like the DB columns
   security:
@@ -17,10 +17,8 @@ spring:
       resourceserver:
         jwt:
           # Validates Supabase user tokens (dashboard logins).
-          jwk-set-uri: ${SUPABASE_URL:https://nuuvvnnwliixuuulzvdn.supabase.co}/auth/v1/.well-known/jwks.json
-          # Issuer validation is supported by the live OIDC metadata, but stays
-          # disabled until a real user token has been inspected.
-          # issuer-uri: ${SUPABASE_URL}/auth/v1
+          issuer-uri: ${SUPABASE_URL}/auth/v1
+          jwk-set-uri: ${SUPABASE_URL}/auth/v1/.well-known/jwks.json
           jws-algorithms: ES256,RS256
 
 cors:

@@ -26,4 +26,18 @@ public final class IngestDtos {
             Long uptimeSeconds,
             String deviceStatus,
             Instant recordedAt) {}
+
+    public record HeartbeatRequest(
+            @NotBlank String deviceCode,
+            String firmwareVersion,
+            Long uptimeSeconds,
+            Integer wifiRssi,
+            Long freeHeap,
+            String deviceStatus,
+            Instant timestamp) {}
+
+    public record HeartbeatResponse(
+            String status,
+            Instant serverTime,
+            int nextHeartbeatSeconds) {}
 }

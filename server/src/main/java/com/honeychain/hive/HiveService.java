@@ -46,7 +46,19 @@ public class HiveService {
     public static final String LIST_HIVES_SQL = """
             SELECT h.id, h.hive_code, h.name, h.apiary_id, a.name AS apiary_name, h.status,
                    a.location, h.installation_date AS installed_at,
-                   d.id AS device_id, d.status AS device_status, d.last_seen_at,
+                   d.id AS device_id,
+                   CASE
+                     WHEN d.provisioning_status = 'revoked' THEN 'revoked'
+                     WHEN d.provisioning_status IN ('discovered', 'claimed', 'assigned') THEN 'provisioning'
+                     WHEN d.provisioning_status = 'provisioned' AND d.last_seen_at IS NULL THEN 'awaiting_first_communication'
+                     WHEN d.last_seen_at IS NOT NULL AND d.last_seen_at >= now() - interval '2 minutes' THEN 'connected'
+                     WHEN d.last_seen_at IS NOT NULL THEN 'disconnected'
+                     WHEN d.provisioning_status IN ('provisioned', 'active') THEN 'awaiting_first_communication'
+                     ELSE 'disconnected'
+                   END AS device_status,
+                   d.last_seen_at,
+                   d.last_heartbeat_at,
+                   d.last_telemetry_at,
                    COALESCE(h.notes, '') LIKE '%[SAMPLE-DATA]%'
                        OR COALESCE(a.description, '') LIKE '%[SAMPLE-DATA]%' AS is_sample,
                    COALESCE(agg.recorded_at, raw.recorded_at,
@@ -75,7 +87,7 @@ public class HiveService {
             FROM public.hives h
             JOIN public.apiaries a ON a.id = h.apiary_id
             LEFT JOIN LATERAL (
-                SELECT id, status, last_seen_at
+                SELECT id, status, provisioning_status, last_seen_at, last_heartbeat_at, last_telemetry_at
                 FROM public.devices
                 WHERE hive_id = h.id
                 ORDER BY last_seen_at DESC NULLS LAST, id
@@ -105,7 +117,18 @@ public class HiveService {
     public static final String HIVE_BY_ID_SQL = """
             SELECT h.id, h.hive_code, h.name, h.apiary_id, a.name AS apiary_name, h.status,
                    a.location, h.installation_date AS installed_at,
-                   d.id AS device_id, d.status AS device_status, d.last_seen_at,
+                   d.id AS device_id,
+                   CASE
+                     WHEN d.status = 'revoked' THEN 'revoked'
+                     WHEN d.status IN ('inactive', 'offline') THEN 'disconnected'
+                     WHEN d.status = 'active' AND d.last_seen_at IS NOT NULL
+                          AND d.last_seen_at >= now() - interval '2 minutes' THEN 'connected'
+                     WHEN d.status = 'active' THEN 'stale'
+                     ELSE d.status
+                   END AS device_status,
+                   d.last_seen_at,
+                   d.last_heartbeat_at,
+                   d.last_telemetry_at,
                    COALESCE(h.notes, '') LIKE '%[SAMPLE-DATA]%'
                        OR COALESCE(a.description, '') LIKE '%[SAMPLE-DATA]%' AS is_sample,
                    COALESCE(agg.recorded_at, raw.recorded_at,
@@ -134,7 +157,7 @@ public class HiveService {
             FROM public.hives h
             JOIN public.apiaries a ON a.id = h.apiary_id
             LEFT JOIN LATERAL (
-                SELECT id, status, last_seen_at
+                SELECT id, status, provisioning_status, last_seen_at, last_heartbeat_at, last_telemetry_at
                 FROM public.devices
                 WHERE hive_id = h.id
                 ORDER BY last_seen_at DESC NULLS LAST, id
@@ -210,17 +233,6 @@ public class HiveService {
             LIMIT 1
             """;
 
-    public static final String CLEAR_STALE_GOAL_EVENTS_SQL = """
-            DELETE FROM public.hive_harvest_goal_events e
-            USING public.hive_harvest_goals g, public.hives h, public.apiaries a
-            WHERE e.goal_id = g.id
-              AND g.hive_id = h.id
-              AND h.apiary_id = a.id
-              AND h.id = CAST(:id AS uuid)
-              AND a.created_by = CAST(:uid AS uuid)
-              AND g.status = 'active'
-            """;
-
     public static final String MANAGED_WEIGHT_SQL = """
             SELECT h.weight_updated_at AS recorded_at, NULL::numeric AS temperature,
                    NULL::numeric AS humidity, h.current_weight_kg AS weight,
@@ -233,6 +245,17 @@ public class HiveService {
               AND h.weight_source IN ('manual_reconciliation', 'harvest_adjustment')
               AND h.weight_updated_at IS NOT NULL
             LIMIT 1
+            """;
+
+    public static final String CLEAR_STALE_GOAL_EVENTS_SQL = """
+            DELETE FROM public.hive_harvest_goal_events e
+            USING public.hive_harvest_goals g, public.hives h, public.apiaries a
+            WHERE e.goal_id = g.id
+              AND g.hive_id = h.id
+              AND h.apiary_id = a.id
+              AND h.id = CAST(:id AS uuid)
+              AND a.created_by = CAST(:uid AS uuid)
+              AND g.status = 'active'
             """;
 
     public static final String TELEMETRY_AGGREGATE_SQL = """
@@ -358,6 +381,8 @@ public class HiveService {
                 uuid(rs.getString("device_id")),
                 rs.getString("device_status"),
                 instant(rs, "last_seen_at"),
+                instant(rs, "last_heartbeat_at"),
+                instant(rs, "last_telemetry_at"),
                 latest,
                 Boolean.TRUE.equals(rs.getObject("is_sample"))
         );
@@ -689,3 +714,4 @@ public class HiveService {
         return OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
     }
 }
+

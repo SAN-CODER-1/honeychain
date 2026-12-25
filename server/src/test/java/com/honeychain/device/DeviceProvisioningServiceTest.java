@@ -52,6 +52,9 @@ class DeviceProvisioningServiceTest {
     @Mock
     private DeviceAuthService deviceAuth;
 
+    @Mock
+    private DeviceEventService events;
+
     private DeviceProvisioningService service;
     private final List<String> sqls = new ArrayList<>();
     private final Map<String, Object> params = new LinkedHashMap<>();
@@ -70,7 +73,7 @@ class DeviceProvisioningServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new DeviceProvisioningService(jdbc, deviceAuth);
+        service = new DeviceProvisioningService(jdbc, deviceAuth, events);
         insertReturningRows = List.of(Map.of("expires_at", Instant.parse("2030-01-01T00:00:00Z")));
         when(jdbc.sql(anyString())).thenAnswer(invocation -> fakeSpec(invocation.getArgument(0)));
     }

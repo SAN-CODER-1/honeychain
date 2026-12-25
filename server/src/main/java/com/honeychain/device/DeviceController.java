@@ -6,6 +6,7 @@ import com.honeychain.device.DeviceDtos.Device;
 import com.honeychain.device.DeviceDtos.UpdateRequest;
 import com.honeychain.device.DeviceProvisioningDtos.RevokeResponse;
 import com.honeychain.device.DeviceProvisioningDtos.RotateResponse;
+import com.honeychain.device.DeviceHistoryDtos.DeviceEventsResponse;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,35 +29,37 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/devices")
 public class DeviceController {
 
-    private final DeviceService service;
+    private final DeviceService devices;
     private final DeviceProvisioningService provisioning;
+    private final DeviceEventService events;
 
-    public DeviceController(DeviceService service, DeviceProvisioningService provisioning) {
-        this.service = service;
+    public DeviceController(DeviceService devices, DeviceProvisioningService provisioning, DeviceEventService events) {
+        this.devices = devices;
         this.provisioning = provisioning;
+        this.events = events;
     }
 
     @GetMapping
     public Map<String, List<Device>> list(@RequestParam(required = false) UUID hiveId,
                                           @AuthenticationPrincipal Jwt jwt) {
-        return Map.of("devices", service.list(CurrentUser.id(jwt), hiveId));
+        return Map.of("devices", devices.list(CurrentUser.id(jwt), hiveId));
     }
 
     @GetMapping("/{id}")
     public Device get(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
-        return service.get(id, CurrentUser.id(jwt));
+        return devices.get(id, CurrentUser.id(jwt));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Device create(@Valid @RequestBody CreateRequest request, @AuthenticationPrincipal Jwt jwt) {
-        return service.create(request, CurrentUser.id(jwt));
+        return devices.create(request, CurrentUser.id(jwt));
     }
 
     @PutMapping("/{id}")
     public Device update(@PathVariable UUID id, @Valid @RequestBody UpdateRequest request,
                          @AuthenticationPrincipal Jwt jwt) {
-        return service.update(id, request, CurrentUser.id(jwt));
+        return devices.update(id, request, CurrentUser.id(jwt));
     }
 
     /** Queues a credential rotation. The new token is delivered only to the device. */
@@ -68,5 +72,23 @@ public class DeviceController {
     @PostMapping("/{id}/token/revoke")
     public RevokeResponse revoke(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
         return provisioning.revoke(id, CurrentUser.id(jwt));
+    }
+
+    /**
+     * Disconnects a sensor from the owner's hive. This revokes credentials, removes the device
+     * record, and releases the factory UID for a fresh provisioning flow.
+     */
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@PathVariable UUID id, @AuthenticationPrincipal Jwt jwt) {
+        provisioning.removeDevice(id, CurrentUser.id(jwt));
+    }
+
+    @GetMapping("/{id}/history")
+    public DeviceEventsResponse history(@PathVariable UUID id,
+                                        @RequestParam(defaultValue = "50") int limit,
+                                        @RequestParam(defaultValue = "0") int offset,
+                                        @AuthenticationPrincipal Jwt jwt) {
+        return new DeviceEventsResponse(events.listForDevice(id, CurrentUser.id(jwt), limit, offset), limit, offset);
     }
 }
