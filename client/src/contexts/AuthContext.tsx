@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
-import { invalidateCache } from '@/lib/apiClient'
+import { NO_INTERNET_MESSAGE, invalidateCache } from '@/lib/apiClient'
 
 interface AuthContextType {
   session: Session | null
@@ -43,13 +43,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signIn = useCallback(async (email: string, password: string) => {
     setError(null)
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setError(NO_INTERNET_MESSAGE)
+      throw new Error(NO_INTERNET_MESSAGE)
+    }
     setLoading(true)
     try {
       const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password })
       if (signInError) throw signInError
       setSession(data.session)
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sign in failed'
+      const raw = err instanceof Error ? err.message : 'Sign in failed'
+      const message = typeof navigator !== 'undefined' && navigator.onLine === false
+        ? NO_INTERNET_MESSAGE
+        : raw
       setError(message)
       throw err
     } finally {

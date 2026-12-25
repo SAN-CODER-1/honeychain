@@ -15,14 +15,25 @@ type RequestOptions = {
   body?: unknown
 }
 
+export type ApiErrorKind = 'offline' | 'timeout' | 'network' | 'auth' | 'http'
+
+export const NO_INTERNET_MESSAGE = 'No internet connection. Check your network and try again.'
+export const SERVER_UNREACHABLE_MESSAGE = 'Unable to reach the Honey Chain server. Check your connection and try again.'
+
 export class ApiError extends Error {
   readonly status: number
+  readonly kind: ApiErrorKind
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, kind: ApiErrorKind = 'http') {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.kind = kind
   }
+}
+
+function browserIsOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
 async function getAccessToken(): Promise<string | null> {
@@ -31,6 +42,10 @@ async function getAccessToken(): Promise<string | null> {
 }
 
 async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, options: RequestOptions = {}): Promise<T> {
+  if (browserIsOffline()) {
+    throw new ApiError(0, NO_INTERNET_MESSAGE, 'offline')
+  }
+
   const base = path.startsWith('http://') || path.startsWith('https://')
     ? path
     : `${API_BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`
@@ -46,8 +61,9 @@ async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: strin
   try {
     token = await getAccessToken()
   } catch (err) {
+    if (browserIsOffline()) throw new ApiError(0, NO_INTERNET_MESSAGE, 'offline')
     const message = err instanceof Error ? err.message : 'Unable to read session'
-    throw new ApiError(0, `Authentication error: ${message}`)
+    throw new ApiError(0, `Authentication error: ${message}`, 'auth')
   }
 
   const headers: HeadersInit = { 'Content-Type': 'application/json' }
@@ -63,10 +79,16 @@ async function request<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: strin
     })
   } catch (err) {
     if (err instanceof DOMException && err.name === 'TimeoutError') {
-      throw new ApiError(0, `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`)
+      throw new ApiError(0, `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`, 'timeout')
     }
-    const message = err instanceof Error ? err.message : 'Unknown network error'
-    throw new ApiError(0, `Network error: ${message}`)
+    if (browserIsOffline()) {
+      throw new ApiError(0, NO_INTERNET_MESSAGE, 'offline')
+    }
+    const message = err instanceof Error ? err.message : ''
+    if (err instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed/i.test(message)) {
+      throw new ApiError(0, SERVER_UNREACHABLE_MESSAGE, 'network')
+    }
+    throw new ApiError(0, `Network error: ${message || 'Unknown network error'}`, 'network')
   }
 
   if (!response.ok) {

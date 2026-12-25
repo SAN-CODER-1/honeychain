@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
+import { OfflineBanner } from '@/components/common/OfflineBanner'
 import { ApiaryProvider } from '@/contexts/ApiaryContext'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { Spinner } from '@/components/ui'
@@ -43,6 +44,7 @@ function ProtectedLayout() {
 function App() {
   return (
     <BrowserRouter>
+      <OfflineBanner />
       <AuthProvider>
         <ApiaryProvider>
           <Routes>
