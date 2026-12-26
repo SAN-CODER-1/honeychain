@@ -12,11 +12,11 @@ All device-facing calls require HTTPS outside local development. JSON is
 | Secret | Where it originates | Stored server-side | Delivered |
 |---|---|---|---|
 | Factory activation secret | Manufacturing / operator, out-of-band | SHA-256 hex only in `device_factory_registry.activation_secret_hash` | Never sent by the server; sent by device in bootstrap |
-| 6-digit activation code | Server, random per bootstrap | SHA-256 hex in `device_claim_sessions.activation_code_hash` | Once in bootstrap response; shown on device screen to farmer |
+| Physical PIN (6 digits) | Factory label, printed on the device enclosure | bcrypt hash in `device_factory_registry.physical_pin_hash` | Never returned by any API; entered by the farmer |
 | Setup token | Server, 32 random bytes, base64url | SHA-256 hex in `device_claim_sessions.setup_token_hash` | Once in bootstrap response; cleared after the device receives its device token |
 | Device token | Server, 32 random bytes, base64url | SHA-256 hex in `devices.device_token_hash` and `device_credentials.token_hash` | Once via status poll or credential exchange; never via farmer API |
 
-No raw secret, code, or token is written to PostgreSQL, logs, the dashboard, or
+No raw secret, PIN, or token is written to PostgreSQL, logs, the dashboard, or
 public verification responses.
 
 ## 2. Device-facing endpoints (no dashboard JWT)
@@ -39,14 +39,15 @@ Response:
   "status": "discovered",
   "display_label": "HC-002",
   "model": "ESP32",
-  "activation_code": "482913",
   "setup_token": "<base64url, one-time>",
   "expires_at": "2026-11-29T10:10:00Z"
 }
 ```
 
-The unknown or already-used identity returns `401`/`403`/`409` depending on the
-reason. Discovery expires after **10 minutes**.
+The bootstrap response no longer contains a temporary activation code. Devices
+without a `physical_pin_hash` in the factory registry are rejected until factory
+provisioning is completed. The unknown or already-used identity returns
+`401`/`403`/`409` depending on the reason. Discovery expires after **10 minutes**.
 
 ### `GET /api/device-provisioning/status?device_uid=HC-002`
 
@@ -56,7 +57,8 @@ Response states:
 
 | State | `device_token` | Meaning |
 |---|---|---|
-| `discovered` | `null` | Waiting for the farmer to claim the sensor |
+| `discovered` | `null` | Waiting for the farmer to verify the physical PIN |
+| `pin_verified` | `null` | PIN verified; waiting for hive assignment (5-minute verification window) |
 | `assigned` | `null` | Claimed and assigned to a hive; not yet provisioned (normally transient) |
 | `provisioned` | **token, once** | Store it securely; the setup token is now invalid |
 | `active` | `null` | First reading accepted |
@@ -94,12 +96,28 @@ session to `active`. Readings remain deduplicated by `(device_id, recorded_at)`.
 No session IDs, UUIDs, hashes, credentials, or endpoint URLs are returned.
 The dashboard refreshes this list every 10 seconds.
 
+### `POST /api/device-provisioning/verify-pin`
+
+```json
+{
+  "display_label": "HC-002",
+  "pin": "638291"
+}
+```
+
+Response: `{ "status": "pin_verified", "display_label": "HC-002", "expires_at": "...", "message": "Device PIN verified. Choose a hive to connect." }`
+
+The PIN is compared against the bcrypt hash in the factory registry. Failed
+attempts are persisted per device in the registry (`pin_failed_attempts`); the
+fifth consecutive failure locks the device for 15 minutes
+(`pin_locked_until`), and this lock survives new bootstrap sessions. The
+verification is bound to the authenticated farmer for 5 minutes.
+
 ### `POST /api/device-provisioning/claim`
 
 ```json
 {
   "display_label": "HC-002",
-  "activation_code": "482913",
   "hive_id": "<UUID of a hive the JWT owner owns>",
   "device_name": "Kitchen sensor"
 }
@@ -107,8 +125,11 @@ The dashboard refreshes this list every 10 seconds.
 
 Response: `{ "status": "assigned", "display_label": "HC-002", "hive_name": "Hive A", "message": "Sensor connected. Waiting for its first reading." }`
 
-The hive is checked against `apiaries.created_by = JWT sub`. A foreign hive
-returns `404`; five wrong codes return `429` and mark the session failed.
+Requires a non-expired `pin_verified` session completed by the same JWT subject.
+The hive is checked against `apiaries.created_by = JWT sub`; a foreign hive
+returns `404`. Successful assignment consumes the PIN (`pin_consumed_at`). An
+owner removing the sensor resets the registry row to `factory_new` and re-arms
+the same physical PIN.
 
 ### `POST /api/devices/{id}/token/rotate` and `/token/revoke`
 

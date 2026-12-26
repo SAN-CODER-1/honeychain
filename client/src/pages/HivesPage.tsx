@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, Search, Hexagon, Radio, Link2, X } from 'lucide-react'
+import { Plus, Search, Hexagon, Radio, Link2, ShieldCheck, X } from 'lucide-react'
 import { createHive, useApiaries, useHives, useLatestReading } from '@/hooks/useData'
-import { claimDevice, useDiscoveredDevices } from '@/hooks/useDeviceProvisioning'
+import { claimDevice, useDiscoveredDevices, verifyDevicePin } from '@/hooks/useDeviceProvisioning'
 import {
   Card, Badge, Button, Input, Select, PageHeader, Skeleton, EmptyState,
   StatusDot, ErrorBanner, NoDataSourceLabel, SampleDataBadge,
@@ -86,16 +86,39 @@ function DiscoveredSensorCard({
   hives: Hive[]
   onConnected: () => void
 }) {
-  const [activationCode, setActivationCode] = useState('')
+  const [pin, setPin] = useState('')
   const [hiveId, setHiveId] = useState('')
+  const [pinVerified, setPinVerified] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
 
-  const submit = async (event: React.FormEvent) => {
+  const verifyPin = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!hiveId || !/^\d{6}$/.test(activationCode)) {
-      setFormError('Choose a hive and enter the 6-digit code shown on the sensor.')
+    if (!/^\d{6}$/.test(pin)) {
+      setFormError('Enter the 6-digit PIN printed on the sensor enclosure.')
+      return
+    }
+    setBusy(true)
+    setFormError(null)
+    setMessage(null)
+    try {
+      const result = await verifyDevicePin({ display_label: device.display_label, pin })
+      setPin('')
+      setPinVerified(true)
+      setMessage(result.message)
+    } catch (err) {
+      setPin('')
+      setFormError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const assignHive = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!hiveId) {
+      setFormError('Choose a hive for this sensor.')
       return
     }
     setBusy(true)
@@ -104,14 +127,15 @@ function DiscoveredSensorCard({
     try {
       const result = await claimDevice({
         display_label: device.display_label,
-        activation_code: activationCode,
         hive_id: hiveId,
       })
       setMessage(result.message)
-      setActivationCode('')
       onConnected()
     } catch (err) {
       setFormError(errorMessage(err))
+      if (errorMessage(err).toLowerCase().includes('pin')) {
+        setPinVerified(false)
+      }
     } finally {
       setBusy(false)
     }
@@ -131,56 +155,79 @@ function DiscoveredSensorCard({
             <div className="text-xs text-gray-400 mt-0.5">
               {device.model} · Found {timeAgo(device.discovered_at)}
             </div>
+            <div className="text-xs text-gray-500 mt-1">Device UID: {device.display_label}</div>
           </div>
         </div>
-        <Badge variant="normal">{device.status}</Badge>
+        <Badge variant="normal">{pinVerified ? 'PIN verified' : device.status}</Badge>
       </div>
 
-      <form onSubmit={submit} className="mt-4 space-y-3">
-        <div>
-          <label htmlFor={`connect-hive-${fieldId}`} className="block text-xs font-medium text-gray-500 mb-1">
-            Connect to a hive
-          </label>
-          <Select
-            id={`connect-hive-${fieldId}`}
-            value={hiveId}
-            onChange={event => setHiveId(event.target.value)}
-            className="w-full"
-            required
-          >
-            <option value="">Choose one of your hives</option>
-            {hives.map(hive => (
-              <option key={hive.id} value={hive.id}>
-                {hive.hive_code} — {hive.name}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <div>
-          <label htmlFor={`activation-code-${fieldId}`} className="block text-xs font-medium text-gray-500 mb-1">
-            Activation code
-          </label>
-          <Input
-            id={`activation-code-${fieldId}`}
-            value={activationCode}
-            onChange={event => setActivationCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-            inputMode="numeric"
-            autoComplete="one-time-code"
-            maxLength={6}
-            placeholder="6-digit code"
-            className="tracking-[0.3em]"
-            required
-          />
-          <p className="mt-1 text-xs text-gray-400">Shown on the sensor screen during setup.</p>
-        </div>
+      {!pinVerified ? (
+        <form onSubmit={verifyPin} className="mt-4 space-y-3">
+          <div>
+            <label htmlFor={`device-pin-${fieldId}`} className="block text-xs font-medium text-gray-500 mb-1">
+              Physical PIN
+            </label>
+            <Input
+              id={`device-pin-${fieldId}`}
+              type="password"
+              value={pin}
+              onChange={event => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={6}
+              placeholder="6-digit PIN"
+              className="tracking-[0.3em]"
+              required
+            />
+            <p className="mt-1 text-xs text-gray-400">
+              Enter the PIN printed on the physical sensor enclosure. It is not shown in the dashboard after setup.
+            </p>
+          </div>
 
-        {formError && <div role="alert" className="rounded-lg bg-red-50 px-2 py-1.5 text-xs text-red-700">{formError}</div>}
-        {message && <div role="status" className="rounded-lg bg-sage-50 px-2 py-1.5 text-xs text-sage-700">{message}</div>}
+          {formError && <div role="alert" className="rounded-lg bg-red-50 px-2 py-1.5 text-xs text-red-700">{formError}</div>}
+          {message && <div role="status" className="rounded-lg bg-sage-50 px-2 py-1.5 text-xs text-sage-700">{message}</div>}
 
-        <Button type="submit" size="sm" disabled={busy || !hiveId || activationCode.length !== 6}>
-          <Link2 size={15} /> {busy ? 'Connecting…' : 'Connect sensor'}
-        </Button>
-      </form>
+          <Button type="submit" size="sm" disabled={busy || pin.length !== 6}>
+            <ShieldCheck size={15} /> {busy ? 'Verifying…' : 'Verify device'}
+          </Button>
+        </form>
+      ) : (
+        <form onSubmit={assignHive} className="mt-4 space-y-3">
+          <div>
+            <label htmlFor={`connect-hive-${fieldId}`} className="block text-xs font-medium text-gray-500 mb-1">
+              Connect to a hive
+            </label>
+            <Select
+              id={`connect-hive-${fieldId}`}
+              value={hiveId}
+              onChange={event => setHiveId(event.target.value)}
+              className="w-full"
+              required
+            >
+              <option value="">Choose one of your hives</option>
+              {hives.map(hive => (
+                <option key={hive.id} value={hive.id}>
+                  {hive.hive_code} — {hive.name}
+                </option>
+              ))}
+            </Select>
+            <p className="mt-1 text-xs text-gray-400">PIN verified. Select the hive and confirm assignment.</p>
+          </div>
+
+          {formError && <div role="alert" className="rounded-lg bg-red-50 px-2 py-1.5 text-xs text-red-700">{formError}</div>}
+          {message && <div role="status" className="rounded-lg bg-sage-50 px-2 py-1.5 text-xs text-sage-700">{message}</div>}
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" disabled={busy || !hiveId}>
+              <Link2 size={15} /> {busy ? 'Connecting…' : 'Confirm assignment'}
+            </Button>
+            <Button type="button" variant="secondary" size="sm" disabled={busy}
+              onClick={() => { setPinVerified(false); setHiveId(''); setMessage(null); setFormError(null) }}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
     </Card>
   )
 }

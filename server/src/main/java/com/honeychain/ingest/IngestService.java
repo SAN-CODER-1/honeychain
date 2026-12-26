@@ -8,6 +8,10 @@ import com.honeychain.ingest.IngestDtos.HealthRequest;
 import com.honeychain.ingest.IngestDtos.HeartbeatRequest;
 import com.honeychain.ingest.IngestDtos.HeartbeatResponse;
 import com.honeychain.ingest.IngestDtos.ReadingRequest;
+import com.honeychain.ratelimit.RateLimitDecision;
+import com.honeychain.ratelimit.RateLimitExceededException;
+import com.honeychain.ratelimit.RateLimitProperties;
+import com.honeychain.ratelimit.RateLimitService;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -27,19 +31,26 @@ public class IngestService {
     private final DeviceAuthService auth;
     private final DeviceProvisioningService provisioning;
     private final DeviceEventService events;
+    private final RateLimitService rateLimiter;
+    private final RateLimitProperties rateLimitProperties;
 
     public IngestService(JdbcClient jdbc, DeviceAuthService auth,
                          DeviceProvisioningService provisioning,
-                         DeviceEventService events) {
+                         DeviceEventService events,
+                         RateLimitService rateLimiter,
+                         RateLimitProperties rateLimitProperties) {
         this.jdbc = jdbc;
         this.auth = auth;
         this.provisioning = provisioning;
         this.events = events;
+        this.rateLimiter = rateLimiter;
+        this.rateLimitProperties = rateLimitProperties;
     }
 
     @Transactional(noRollbackFor = org.springframework.web.server.ResponseStatusException.class)
     public void recordReading(ReadingRequest r, String token) {
         Device d = auth.authenticate(r.deviceCode(), token);
+        enforceDeviceRateLimit(d);
         Timestamp at = Timestamp.from(r.recordedAt() != null ? r.recordedAt() : Instant.now());
 
         BigDecimal maxCapacity = maxCapacityForHive(d.hiveId());
@@ -152,6 +163,7 @@ public class IngestService {
     @Transactional
     public void recordHealth(HealthRequest h, String token) {
         Device d = auth.authenticate(h.deviceCode(), token);
+        enforceDeviceRateLimit(d);
         Timestamp at = Timestamp.from(h.recordedAt() != null ? h.recordedAt() : Instant.now());
 
         jdbc.sql("""
@@ -174,6 +186,7 @@ public class IngestService {
     @Transactional
     public HeartbeatResponse heartbeat(HeartbeatRequest req, String token) {
         Device d = auth.authenticate(req.deviceCode(), token);
+        enforceDeviceRateLimit(d);
         touchHeartbeat(d);
         provisioning.activateOnFirstReading(d.id());
         // Do not record an event for every heartbeat; record a sparse liveness marker.
@@ -183,6 +196,18 @@ public class IngestService {
                         "firmware_version", req.firmwareVersion() == null ? "" : req.firmwareVersion()
                 ), req.deviceCode(), d.hiveId());
         return new HeartbeatResponse("ok", Instant.now(), HEARTBEAT_SECONDS);
+    }
+
+    /**
+     * Per-device ingest limit. Enforced after token authentication so devices behind one farm NAT
+     * do not exhaust a shared IP bucket, and one misbehaving device cannot starve the others.
+     */
+    private void enforceDeviceRateLimit(Device d) {
+        RateLimitDecision decision = rateLimiter.check(
+                "ingest-device", d.id().toString(), rateLimitProperties.getIngestPerDevice());
+        if (!decision.allowed()) {
+            throw new RateLimitExceededException(decision);
+        }
     }
 
     private void touchTelemetry(Device d) {
@@ -200,9 +225,6 @@ public class IngestService {
                     END
                 WHERE id = :id
                   AND (provisioning_status IS NULL OR provisioning_status <> 'revoked')
-                  AND (status IN ('inactive', 'offline')
-                       OR last_seen_at IS NULL
-                       OR last_seen_at < NOW() - INTERVAL '30 seconds')
                 """).param("id", d.id()).update();
     }
 
@@ -219,9 +241,6 @@ public class IngestService {
                     END
                 WHERE id = :id
                   AND (provisioning_status IS NULL OR provisioning_status <> 'revoked')
-                  AND (status IN ('inactive', 'offline')
-                       OR last_seen_at IS NULL
-                       OR last_seen_at < NOW() - INTERVAL '30 seconds')
                 """).param("id", d.id()).update();
     }
 

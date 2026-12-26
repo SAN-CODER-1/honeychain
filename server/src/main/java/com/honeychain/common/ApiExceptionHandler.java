@@ -1,5 +1,7 @@
 package com.honeychain.common;
 
+import com.honeychain.ratelimit.RateLimitDecision;
+import com.honeychain.ratelimit.RateLimitExceededException;
 import java.sql.SQLException;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -42,6 +44,18 @@ public class ApiExceptionHandler {
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
                 .orElse("Invalid request");
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", message));
+    }
+
+    /** Per-device ingest limits are checked after device authentication inside the service. */
+    @ExceptionHandler(RateLimitExceededException.class)
+    ResponseEntity<Map<String, String>> handleRateLimit(RateLimitExceededException e) {
+        RateLimitDecision decision = e.decision();
+        return ResponseEntity.status(429)
+                .header("Retry-After", Long.toString(decision.resetSeconds()))
+                .header("RateLimit-Limit", Integer.toString(decision.limit()))
+                .header("RateLimit-Remaining", Integer.toString(decision.remaining()))
+                .header("RateLimit-Reset", Long.toString(decision.resetSeconds()))
+                .body(Map.of("error", "Too many requests. Please retry later."));
     }
 
     /** Includes the 400s raised for bad ISO instants/limits and 404s for foreign hive IDs. */

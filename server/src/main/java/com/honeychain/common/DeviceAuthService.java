@@ -8,6 +8,8 @@ import java.util.HexFormat;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -21,6 +23,7 @@ public class DeviceAuthService {
     public record Device(UUID id, UUID hiveId, String provisioningStatus) {}
 
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final PasswordEncoder PIN_ENCODER = new BCryptPasswordEncoder(10);
 
     private final JdbcClient jdbc;
 
@@ -60,14 +63,27 @@ public class DeviceAuthService {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    /** Fixed-width numeric activation code displayed by the device during provisioning. */
-    public static String generateNumericCode(int digits) {
-        if (digits < 1 || digits > 9) {
-            throw new IllegalArgumentException("digits must be between 1 and 9");
+    /**
+     * Hashes a factory-printed 6-digit physical PIN with bcrypt. A plain SHA-256 hash is
+     * unsuitable for a low-entropy PIN because the whole keyspace can be enumerated offline.
+     */
+    public static String hashPin(String pin) {
+        if (pin == null || !pin.matches("^\\d{6}$")) {
+            throw new IllegalArgumentException("PIN must be exactly 6 digits");
         }
-        int bound = (int) Math.pow(10, digits);
-        int value = RANDOM.nextInt(bound);
-        return String.format("%0" + digits + "d", value);
+        return PIN_ENCODER.encode(pin);
+    }
+
+    /** Verifies a physical PIN against its stored bcrypt hash in constant time. */
+    public static boolean verifyPin(String pin, String storedHash) {
+        if (pin == null || storedHash == null || !pin.matches("^\\d{6}$")) {
+            return false;
+        }
+        try {
+            return PIN_ENCODER.matches(pin, storedHash);
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     /** Constant-time comparison of two lowercase hex hashes. */

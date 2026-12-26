@@ -1,0 +1,193 @@
+{
+  "info": {
+    "_postman_id": "b9f0c7a2-4e85-4d4e-a5d4-6a1f2c3b9e21",
+    "name": "Honey Chain - ESP32 Device Simulator (Dashboard Test)",
+    "description": "Simulates ONLY the ESP32 side with Postman. Use the real React dashboard for the farmer steps: enter the physical PIN, choose the hive, and confirm assignment. Then collect the device token, send heartbeat/health/readings, and check that the dashboard shows the sensor as Connected. Seed a fresh factory registry row before running.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8080", "type": "string" },
+    { "key": "device_uid", "value": "HC-POSTMAN-001", "type": "string" },
+    { "key": "factory_secret", "value": "factory-secret-postman-1234567890", "type": "string" },
+    { "key": "setup_token", "value": "", "type": "string" },
+    { "key": "device_token", "value": "", "type": "string" },
+    { "key": "sequence", "value": "1", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "1. ESP32 powers on - Bootstrap",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"device_uid\": \"{{device_uid}}\",\n  \"activation_secret\": \"{{factory_secret}}\",\n  \"model\": \"ESP32\",\n  \"firmware_version\": \"1.0.0\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/device-provisioning/bootstrap",
+          "host": ["{{base_url}}"],
+          "path": ["api", "device-provisioning", "bootstrap"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Bootstrap created discovered session', function () {",
+              "  pm.response.to.have.status(201);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.status).to.eql('discovered');",
+              "  pm.expect(body.setup_token).to.be.a('string').and.not.empty;",
+              "  pm.collectionVariables.set('setup_token', body.setup_token);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. ESP32 polls status while waiting for dashboard farmer",
+      "request": {
+        "method": "GET",
+        "header": [
+          { "key": "X-Device-Setup-Token", "value": "{{setup_token}}" }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/device-provisioning/status?device_uid={{device_uid}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "device-provisioning", "status"],
+          "query": [
+            { "key": "device_uid", "value": "{{device_uid}}" }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const body = pm.response.json();",
+              "pm.test('Status poll response is valid', function () {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(body.status).to.be.oneOf(['discovered', 'pin_verified', 'assigned', 'provisioned']);",
+              "});",
+              "if (body.status === 'provisioned' && body.device_token) {",
+              "  pm.collectionVariables.set('device_token', body.device_token);",
+              "  console.log('Device token captured. Do not poll status again with this setup token.');",
+              "} else {",
+              "  console.log('Device status: ' + body.status + ' — finish PIN verification and hive assignment in the dashboard, then send this request again.');",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. ESP32 heartbeat",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Device-Token", "value": "{{device_token}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"device_code\": \"{{device_uid}}\",\n  \"firmware_version\": \"1.0.0\",\n  \"uptime_seconds\": 120,\n  \"wifi_rssi\": -58,\n  \"free_heap\": 180000,\n  \"device_status\": \"online\",\n  \"timestamp\": \"{{$isoTimestamp}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/ingest/heartbeat",
+          "host": ["{{base_url}}"],
+          "path": ["api", "ingest", "heartbeat"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Heartbeat accepted', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.status).to.eql('ok');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. ESP32 health snapshot",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Device-Token", "value": "{{device_token}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"device_code\": \"{{device_uid}}\",\n  \"battery_voltage\": 3.9,\n  \"wifi_rssi\": -58,\n  \"battery_percentage\": 91,\n  \"signal_strength\": -58,\n  \"uptime_seconds\": 125,\n  \"device_status\": \"online\",\n  \"recorded_at\": \"{{$isoTimestamp}}\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/ingest/health",
+          "host": ["{{base_url}}"],
+          "path": ["api", "ingest", "health"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Health accepted', function () {",
+              "  pm.response.to.have.status(202);",
+              "  pm.expect(pm.response.json().status).to.eql('ok');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. ESP32 sensor reading (send a few times to populate charts)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "X-Device-Token", "value": "{{device_token}}" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"device_code\": \"{{device_uid}}\",\n  \"temperature\": 34.2,\n  \"humidity\": 61.5,\n  \"weight_kg\": 28.4,\n  \"door_open\": false,\n  \"recorded_at\": \"{{$isoTimestamp}}\",\n  \"message_id\": \"{{$guid}}\",\n  \"sequence\": {{sequence}}\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/ingest/readings",
+          "host": ["{{base_url}}"],
+          "path": ["api", "ingest", "readings"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Reading accepted', function () {",
+              "  pm.response.to.have.status(202);",
+              "  pm.expect(pm.response.json().status).to.eql('ok');",
+              "  const next = Number(pm.collectionVariables.get('sequence') || '1') + 1;",
+              "  pm.collectionVariables.set('sequence', String(next));",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

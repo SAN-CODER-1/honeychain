@@ -1,5 +1,7 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
+import { DEVICE_SIMULATOR_ENABLED } from '@/lib/deviceSimulatorApi'
 import { OfflineBanner } from '@/components/common/OfflineBanner'
 import { ApiaryProvider } from '@/contexts/ApiaryContext'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
@@ -22,6 +24,9 @@ import BlockchainRecordsPage from '@/pages/BlockchainRecordsPage'
 import QrVerificationPage from '@/pages/QrVerificationPage'
 import ReportsPage from '@/pages/ReportsPage'
 import SettingsPage from '@/pages/SettingsPage'
+
+// Local-development simulator: loaded only when enabled, never linked in production.
+const DeviceSimulatorPage = lazy(() => import('@/pages/DeviceSimulatorPage'))
 
 function ProtectedLayout() {
   const { session, loading } = useAuth()
@@ -67,6 +72,16 @@ function App() {
               <Route path="reports" element={<ReportsPage />} />
               <Route path="settings" element={<SettingsPage />} />
               <Route path="profile" element={<ProfilePage />} />
+              {DEVICE_SIMULATOR_ENABLED && (
+                <Route
+                  path="device-simulator"
+                  element={
+                    <Suspense fallback={<div className="flex justify-center py-16"><Spinner size="lg" /></div>}>
+                      <DeviceSimulatorPage />
+                    </Suspense>
+                  }
+                />
+              )}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

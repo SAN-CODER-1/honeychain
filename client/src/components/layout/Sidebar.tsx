@@ -3,9 +3,10 @@ import { NavLink, useLocation } from 'react-router-dom'
 import {
   LayoutDashboard, GitBranch, Map, Package, CheckCircle, ShieldCheck,
   BarChart2, Droplets, DoorOpen, Brain, Link2, QrCode,
-  FileText, Settings, ChevronDown, ChevronRight, Hexagon, Menu, X,
+  FileText, Settings, ChevronDown, ChevronRight, Hexagon, Menu, X, Cpu,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { DEVICE_SIMULATOR_ENABLED } from '@/lib/deviceSimulatorApi'
 
 interface NavItem {
   label: string
@@ -38,6 +39,9 @@ const navItems: NavItem[] = [
       { label: 'Curing Analytics', to: '/analytics/curing', icon: <Droplets size={16} /> },
       { label: 'Opening History', to: '/openings', icon: <DoorOpen size={16} /> },
       { label: 'AI Insights', to: '/ai-insights', icon: <Brain size={16} /> },
+      ...(DEVICE_SIMULATOR_ENABLED
+        ? [{ label: 'Device Simulator', to: '/device-simulator', icon: <Cpu size={16} /> }]
+        : []),
     ],
   },
   {

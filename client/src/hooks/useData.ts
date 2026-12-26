@@ -152,6 +152,8 @@ export function useHives() {
   const query = useQuery({
     queryKey: queryKeys.hives(),
     staleTime: 15_000,
+    // Device connectivity changes server-side; poll so lists and dashboard cards update automatically.
+    refetchInterval: 15_000,
     queryFn: async () => {
       const response = await apiClient.get<HivesResponse>('/api/hives')
       return response.hives.map(toUiHive)

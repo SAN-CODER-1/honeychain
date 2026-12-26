@@ -47,6 +47,20 @@ Cached read paths: `ApiaryService`, `HiveService` (list/get/summary/latest/telem
 `BatchService`, `PublicVerificationService`, and harvest session reads; `HarvestGoalService.progress`.
 The original constructors are kept for unit tests and delegate to a disabled cache.
 
+### Backend Redis rate limiting (implemented)
+
+`server/src/main/java/com/honeychain/ratelimit/RateLimitService.java` shares Redis with the cache but
+uses a separate `hc:rl:v1:{sha256}` key space (rule + subject + window, never raw tokens or IDs).
+
+| Concern | Behaviour |
+| --- | --- |
+| Distribution | Atomic Redis Lua `INCR` + `PEXPIRE` fixed-window counters; shared across backend replicas. |
+| Subjects | Resolved client IP for public/provisioning/ingest ceiling; JWT subject for dashboard reads/mutations; authenticated device ID for ingest inside `IngestService`. |
+| Proxy safety | Forwarding headers are honoured only from `RATE_LIMIT_TRUSTED_PROXIES`; the right-most untrusted `X-Forwarded-For` hop is used, with `X-Real-IP` as a trusted-proxy fallback. |
+| Failures | Redis errors switch to a per-instance in-memory limiter and skip Redis for `RATE_LIMIT_REDIS_COOLDOWN_MS` (default 5s), then retry. Misconfigured non-positive limits fail closed. |
+| Responses | `429` JSON error plus `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`; allowed requests carry the `RateLimit-*` headers. |
+| Configuration | `RATE_LIMIT_ENABLED`, `RATE_LIMIT_TRUSTED_PROXIES`, `RATE_LIMIT_WINDOW_SECONDS`, and the per-scope limits documented in `README.md` / `server/.env.example`. |
+
 ### Frontend TanStack Query cache (implemented)
 
 `client/src/lib/queryClient.ts` + `client/src/lib/queryKeys.ts`:
@@ -78,6 +92,6 @@ The original constructors are kept for unit tests and delegate to a disabled cac
 
 ## 5. Verification
 
-- Backend `mvn test`: 97 tests passing (includes Redis cache hit/invalidation/fallback unit tests; integration tests use the disabled fallback or a live DB).
+- Backend `mvn test`: 112 tests passing (includes Redis cache hit/invalidation/fallback, user-scope key isolation, rate-limit per-IP/user/device, proxy-spoofing, 429 headers, and Redis-failure fallback tests; integration tests use the disabled fallback or a live DB).
 - Frontend `npm run lint`, `npm test` (query key tests), and `npm run build` pass.
 - Playwright offline check: set browser context offline, navigate, confirm the offline banner and friendly no-internet message appear (no raw `Failed to fetch`).

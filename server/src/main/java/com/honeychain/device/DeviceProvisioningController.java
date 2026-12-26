@@ -9,6 +9,8 @@ import com.honeychain.device.DeviceProvisioningDtos.CredentialExchangeRequest;
 import com.honeychain.device.DeviceProvisioningDtos.CredentialExchangeResponse;
 import com.honeychain.device.DeviceProvisioningDtos.DiscoveredResponse;
 import com.honeychain.device.DeviceProvisioningDtos.StatusResponse;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinRequest;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -65,6 +67,13 @@ public class DeviceProvisioningController {
         }
         CurrentUser.id(jwt);
         return service.discovered();
+    }
+
+    /** Farmer proves possession of the printed physical PIN before assigning a hive. */
+    @PostMapping("/verify-pin")
+    public VerifyPinResponse verifyPin(@Valid @RequestBody VerifyPinRequest request,
+                                       @AuthenticationPrincipal Jwt jwt) {
+        return service.verifyPin(request, CurrentUser.id(jwt));
     }
 
     @PostMapping("/claim")

@@ -77,6 +77,31 @@ class CacheServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    void differentScopesUseSeparateKeysAndGenerations() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> ops = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.get(anyString())).thenReturn(null);
+
+        CacheService cache = new CacheService(redis, new ObjectMapper(), true);
+        cache.getOrLoad("user-a", "hives:list", Duration.ofSeconds(15),
+                new TypeReference<String>() {}, () -> "a");
+        cache.getOrLoad("user-b", "hives:list", Duration.ofSeconds(15),
+                new TypeReference<String>() {}, () -> "b");
+
+        verify(ops).get("hc:v1:gen:user-a");
+        verify(ops).get("hc:v1:gen:user-b");
+        verify(ops).set("hc:v1:user-a:0:hives:list", "\"a\"", Duration.ofSeconds(15));
+        verify(ops).set("hc:v1:user-b:0:hives:list", "\"b\"", Duration.ofSeconds(15));
+
+        // Invalidating one user's generation leaves other users' entries untouched.
+        cache.bump("user-a");
+        verify(ops).increment("hc:v1:gen:user-a");
+        verify(ops, never()).increment("hc:v1:gen:user-b");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     void redisFailureFallsBackToLoader() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> ops = mock(ValueOperations.class);

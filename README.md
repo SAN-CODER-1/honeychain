@@ -83,6 +83,34 @@ CACHE_ENABLED=true
 
 Redis is optional for local development: if `REDIS_URL` cannot be reached, the backend logs a throttled warning and reads directly from PostgreSQL. To run Redis locally with Docker: `docker compose up -d redis` (or any Redis 7 instance and set `REDIS_URL`).
 
+### Rate limiting (Redis-backed)
+
+`ApiRateLimitFilter` + `RateLimitService` enforce distributed fixed-window limits. Redis keys use an
+atomic Lua increment/expire so limits are shared across backend replicas. If Redis is unavailable, a
+per-instance in-memory limiter takes over immediately and Redis is retried after a short cooldown, so
+the API fails safe instead of failing open.
+
+| Scope | Default limit (per minute) | Config variable |
+| --- | --- | --- |
+| Public verification, per client IP | 120 | `RATE_LIMIT_PUBLIC_PER_IP` |
+| Device provisioning, per client IP | 60 | `RATE_LIMIT_PROVISIONING_PER_IP` |
+| Ingest ceiling, per client IP (NAT safe) | 6000 | `RATE_LIMIT_INGEST_PER_IP` |
+| Ingest, per authenticated device | 60 | `RATE_LIMIT_INGEST_PER_DEVICE` |
+| Dashboard reads, per JWT user | 600 | `RATE_LIMIT_READS_PER_USER` |
+| Dashboard mutations, per JWT user | 120 | `RATE_LIMIT_MUTATIONS_PER_USER` |
+| Sensitive mutations (confirm/reject/cancel, recalibration, harvest goal, device claim/token/delete, blockchain record), per JWT user | 30 | `RATE_LIMIT_SENSITIVE_MUTATIONS_PER_USER` |
+
+Rejected requests return HTTP `429` with `{"error":"Too many requests. Please retry later."}` and
+`Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` headers; allowed requests
+also receive the three `RateLimit-*` headers. `X-Forwarded-For` is only read when the direct peer is
+listed in `RATE_LIMIT_TRUSTED_PROXIES` (IPs or CIDR), and the right-most untrusted address is used so
+clients cannot spoof the left-most entry. See `server/.env.example` for all variables.
+
+**Production:** set `RATE_LIMIT_TRUSTED_PROXIES` to only your actual reverse-proxy/LB addresses, and
+do not expose backend port `8080` directly to the internet (route traffic through nginx/TLS so the
+forwarding headers are set by a trusted hop). `RATE_LIMIT_ENABLED=false` is intended only for local
+debugging/tests.
+
 Never commit `.env` files. Only `.env.example` and `.env.production.example` are tracked.
 
 ## Run locally
@@ -142,6 +170,7 @@ docker compose up -d --build
 - Frontend: `http://localhost:3000` (or `FRONTEND_PORT`)
 - Backend: `http://localhost:8080` (or `BACKEND_PORT`)
 - Redis: `localhost:6379` (or `REDIS_PORT`); set `REDIS_URL` to use an external/managed Redis instead.
+  Compose binds Redis and the backend to `127.0.0.1` only; expose them through the frontend nginx/TLS proxy.
 
 The frontend nginx container proxies `/api/*` to the backend, so `VITE_API_BASE_URL` can be left empty for same-origin requests.
 
@@ -178,7 +207,10 @@ This dashboard shows only live harvest-goal data or an explicit empty state; ill
 - Enable RLS on all public tables.
 - Set `CORS_ALLOWED_ORIGINS` to your public frontend origin if calling the backend directly.
 - The blockchain outbox worker is included but disabled by default; enable it with `honeychain.blockchain.enabled=true`, `POLYGON_AMOY_RPC_URL`, `POLYGON_CONTRACT_ADDRESS`, and `POLYGON_SIGNER_PRIVATE_KEY`.
-- Use a reverse proxy (nginx/traefik) with TLS in front of the containers.
+- Use a reverse proxy (nginx/traefik) with TLS in front of the containers. Do not publish the backend
+  port publicly; keep `RATE_LIMIT_TRUSTED_PROXIES` restricted to the exact proxy addresses.
+- Rate limiter tests cover per-IP, per-user, per-device, spoofed forwarding headers, Redis failure
+  fallback, and window reset. Load-test concurrency targets before scaling out.
 
 ## License
 

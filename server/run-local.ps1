@@ -41,6 +41,13 @@ foreach ($key in $required) {
 }
 
 Write-Host "Loaded from .env (values hidden): $($required -join ', ')"
+
+# Local-only ESP32 simulator seeding endpoint (dashboard Device Simulator page).
+# Never enable this for production deployments.
+if ([string]::IsNullOrWhiteSpace($env:DEVICE_SIMULATOR_ENABLED)) {
+    $env:DEVICE_SIMULATOR_ENABLED = 'true'
+}
+
 Set-Location $PSScriptRoot
 & mvn spring-boot:run
 exit $LASTEXITCODE

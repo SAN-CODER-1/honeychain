@@ -2,7 +2,7 @@
 import type { ApiErrorBody } from '@/types/api'
 
 const rawApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
-const API_BASE_URL = (rawApiBaseUrl
+export const API_BASE_URL = (rawApiBaseUrl
   ? rawApiBaseUrl.replace(/\/$/, '')
   : (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8080'))
 

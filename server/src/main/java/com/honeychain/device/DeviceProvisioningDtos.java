@@ -28,7 +28,6 @@ public final class DeviceProvisioningDtos {
             String status,
             String displayLabel,
             String model,
-            String activationCode,
             String setupToken,
             Instant expiresAt
     ) {}
@@ -43,9 +42,20 @@ public final class DeviceProvisioningDtos {
 
     public record DiscoveredResponse(List<DiscoveredDevice> devices) {}
 
+    public record VerifyPinRequest(
+            @NotBlank @Pattern(regexp = UID_PATTERN) String displayLabel,
+            @NotBlank @Pattern(regexp = "^\\d{6}$") String pin
+    ) {}
+
+    public record VerifyPinResponse(
+            String status,
+            String displayLabel,
+            Instant expiresAt,
+            String message
+    ) {}
+
     public record ClaimRequest(
             @NotBlank @Pattern(regexp = UID_PATTERN) String displayLabel,
-            @NotBlank @Pattern(regexp = "^\\d{6}$") String activationCode,
             @NotNull UUID hiveId,
             @Size(max = 120) String deviceName
     ) {}

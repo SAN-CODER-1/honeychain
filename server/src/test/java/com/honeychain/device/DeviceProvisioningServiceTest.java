@@ -15,6 +15,8 @@ import com.honeychain.device.DeviceProvisioningDtos.BootstrapResponse;
 import com.honeychain.device.DeviceProvisioningDtos.ClaimRequest;
 import com.honeychain.device.DeviceProvisioningDtos.ClaimResponse;
 import com.honeychain.device.DeviceProvisioningDtos.StatusResponse;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinRequest;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinResponse;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,9 +41,11 @@ class DeviceProvisioningServiceTest {
 
     private static final String UID = "HC-002";
     private static final String FACTORY_SECRET = "factory-one-time-secret-123456";
-    private static final String ACTIVATION_CODE = "482913";
+    private static final String PHYSICAL_PIN = "638291";
+    private static final String PIN_HASH = DeviceAuthService.hashPin(PHYSICAL_PIN);
     private static final String SETUP_TOKEN = "setup-token-abcdefghijklmnopqrstuvwxyz";
     private static final String OWNER = "11111111-1111-4111-8111-111111111111";
+    private static final String OTHER_OWNER = "55555555-5555-4555-8555-555555555555";
     private static final UUID HIVE_ID = UUID.fromString("22222222-2222-4222-8222-222222222222");
     private static final UUID DEVICE_ID = UUID.fromString("33333333-3333-4333-8333-333333333333");
     private static final UUID SESSION_ID = UUID.fromString("44444444-4444-4444-8444-444444444444");
@@ -63,7 +67,9 @@ class DeviceProvisioningServiceTest {
     private List<Map<String, Object>> registryRows = List.of();
     private List<Map<String, Object>> openSessionRows = List.of();
     private List<Map<String, Object>> claimRows = List.of();
+    private List<Map<String, Object>> verifyPinRows = List.of();
     private List<Map<String, Object>> insertReturningRows = List.of();
+    private List<Map<String, Object>> pinVerifiedRows = List.of();
     private List<String> hiveNames = List.of();
     private List<Map<String, Object>> statusRows = List.of();
     private List<Boolean> pendingFlags = List.of();
@@ -75,6 +81,7 @@ class DeviceProvisioningServiceTest {
     void setUp() {
         service = new DeviceProvisioningService(jdbc, deviceAuth, events);
         insertReturningRows = List.of(Map.of("expires_at", Instant.parse("2030-01-01T00:00:00Z")));
+        pinVerifiedRows = List.of(Map.of("pin_verification_expires_at", Instant.parse("2030-01-01T00:05:00Z")));
         when(jdbc.sql(anyString())).thenAnswer(invocation -> fakeSpec(invocation.getArgument(0)));
     }
 
@@ -92,7 +99,7 @@ class DeviceProvisioningServiceTest {
 
     @Test
     void bootstrapRejectsWrongActivationSecret() {
-        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex("a-different-secret-value-123")));
+        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex("a-different-secret-value-123"), PIN_HASH));
 
         assertThatThrownBy(() -> service.bootstrap(bootstrapRequest(FACTORY_SECRET)))
                 .isInstanceOf(ResponseStatusException.class)
@@ -101,25 +108,42 @@ class DeviceProvisioningServiceTest {
     }
 
     @Test
-    void bootstrapCreatesOneTimeCodeAndSetupToken() {
-        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex(FACTORY_SECRET)));
+    void bootstrapRequiresFactoryPhysicalPinConfiguration() {
+        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex(FACTORY_SECRET), null));
+
+        assertThatThrownBy(() -> service.bootstrap(bootstrapRequest(FACTORY_SECRET)))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    ResponseStatusException ex = (ResponseStatusException) error;
+                    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(ex.getReason()).contains("physical PIN");
+                });
+
+        assertThat(sqls).noneMatch(sql -> sql.contains("INSERT INTO public.device_claim_sessions"));
+    }
+
+    @Test
+    void bootstrapCreatesSetupTokenWithoutTemporaryActivationCode() {
+        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex(FACTORY_SECRET), PIN_HASH));
         openSessionRows = List.of();
 
         BootstrapResponse response = service.bootstrap(bootstrapRequest(FACTORY_SECRET));
 
         assertThat(response.status()).isEqualTo("discovered");
         assertThat(response.displayLabel()).isEqualTo(UID);
-        assertThat(response.activationCode()).matches("^\\d{6}$");
         assertThat(response.setupToken()).isNotBlank();
-        assertThat(params.get("code_hash")).isEqualTo(DeviceAuthService.sha256Hex(response.activationCode()));
         assertThat(params.get("setup_hash")).isEqualTo(DeviceAuthService.sha256Hex(response.setupToken()));
         assertThat(String.valueOf(params.get("setup_hash"))).isNotEqualTo(response.setupToken());
+        assertThat(sqls).anyMatch(sql -> sql.contains("INSERT INTO public.device_claim_sessions")
+                && sql.contains("setup_token_hash")
+                && !sql.contains("activation_code_hash"));
+        assertThat(response.toString()).doesNotContain("activationCode");
     }
 
     @Test
     void bootstrapUsesDatabaseClockForExpiry() {
         Instant databaseExpiry = Instant.parse("2030-01-01T00:00:00Z");
-        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex(FACTORY_SECRET)));
+        registryRows = List.of(registryRow(UID, DeviceAuthService.sha256Hex(FACTORY_SECRET), PIN_HASH));
         openSessionRows = List.of();
         insertReturningRows = List.of(Map.of("expires_at", databaseExpiry));
 
@@ -132,24 +156,107 @@ class DeviceProvisioningServiceTest {
     }
 
     @Test
-    void claimRejectsWrongCodeWithoutCreatingDevice() {
-        claimRows = List.of(claimRow());
+    void verifyPinRejectsWrongPinAndPersistsAttempt() {
+        verifyPinRows = List.of(verifyRow(0, null));
 
-        assertThatThrownBy(() -> service.claim(claimRequest("000000"), ownerId()))
+        assertThatThrownBy(() -> service.verifyPin(verifyRequest("000000"), ownerId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    ResponseStatusException ex = (ResponseStatusException) error;
+                    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(ex.getReason()).isEqualTo("Invalid device or PIN");
+                });
+
+        assertThat(sqls).anyMatch(sql -> sql.contains("SET pin_failed_attempts = :attempts")
+                && sql.contains("pin_locked_until = NULL"));
+        assertThat(params.get("attempts")).isEqualTo(1);
+        assertThat(sqls).noneMatch(sql -> sql.contains("SET status = 'pin_verified'"));
+    }
+
+    @Test
+    void fifthWrongPinLocksDevice() {
+        verifyPinRows = List.of(verifyRow(4, null));
+
+        assertThatThrownBy(() -> service.verifyPin(verifyRequest("000000"), ownerId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> assertThat(((ResponseStatusException) error).getStatusCode())
+                        .isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+
+        assertThat(sqls).anyMatch(sql -> sql.contains("pin_locked_until = now() + interval '15 minutes'"));
+    }
+
+    @Test
+    void lockedDeviceRejectsCorrectPinUntilCooldown() {
+        verifyPinRows = List.of(verifyRow(5, Instant.now().plusSeconds(600)));
+
+        assertThatThrownBy(() -> service.verifyPin(verifyRequest(PHYSICAL_PIN), ownerId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> assertThat(((ResponseStatusException) error).getStatusCode())
+                        .isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+
+        assertThat(sqls).noneMatch(sql -> sql.contains("SET status = 'pin_verified'"));
+    }
+
+    @Test
+    void correctPinMarksSessionVerifiedForAuthenticatedFarmer() {
+        verifyPinRows = List.of(verifyRow(0, null));
+
+        VerifyPinResponse response = service.verifyPin(verifyRequest(PHYSICAL_PIN), ownerId());
+
+        assertThat(response.status()).isEqualTo("pin_verified");
+        assertThat(response.displayLabel()).isEqualTo(UID);
+        assertThat(response.message()).containsIgnoringCase("pin verified");
+        assertThat(sqls).anyMatch(sql -> sql.contains("SET status = 'pin_verified'")
+                && sql.contains("pin_verified_by = :uid")
+                && sql.contains("now() + interval '5 minutes'"));
+        assertThat(paramHistory).anyMatch(p -> ownerId().equals(p.get("uid")));
+    }
+
+    @Test
+    void claimRequiresPinVerification() {
+        claimRows = List.of();
+
+        assertThatThrownBy(() -> service.claim(claimRequest(), ownerId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    ResponseStatusException ex = (ResponseStatusException) error;
+                    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(ex.getReason()).contains("Verify the device PIN");
+                });
+
+        assertThat(sqls).noneMatch(sql -> sql.contains("INSERT INTO public.devices"));
+    }
+
+    @Test
+    void claimCannotBeCompletedByDifferentFarmer() {
+        claimRows = List.of(claimRow(UUID.fromString(OTHER_OWNER), Instant.now().plusSeconds(300), null));
+
+        assertThatThrownBy(() -> service.claim(claimRequest(), ownerId()))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(error -> assertThat(((ResponseStatusException) error).getStatusCode())
                         .isEqualTo(HttpStatus.BAD_REQUEST));
 
         assertThat(sqls).noneMatch(sql -> sql.contains("INSERT INTO public.devices"));
-        assertThat(sqls).anyMatch(sql -> sql.contains("code_attempts + 1"));
+    }
+
+    @Test
+    void claimRejectsExpiredPinVerification() {
+        claimRows = List.of(claimRow(ownerId(), Instant.now().minusSeconds(10), null));
+
+        assertThatThrownBy(() -> service.claim(claimRequest(), ownerId()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> assertThat(((ResponseStatusException) error).getReason())
+                        .contains("expired"));
+
+        assertThat(sqls).noneMatch(sql -> sql.contains("INSERT INTO public.devices"));
     }
 
     @Test
     void claimRequiresOwnedHive() {
-        claimRows = List.of(claimRow());
+        claimRows = List.of(claimRow(ownerId(), Instant.now().plusSeconds(300), null));
         hiveNames = List.of();
 
-        assertThatThrownBy(() -> service.claim(claimRequest(ACTIVATION_CODE), ownerId()))
+        assertThatThrownBy(() -> service.claim(claimRequest(), ownerId()))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(error -> {
                     ResponseStatusException ex = (ResponseStatusException) error;
@@ -161,18 +268,20 @@ class DeviceProvisioningServiceTest {
     }
 
     @Test
-    void claimCreatesExactlyOneDeviceAndLinksOwnedHive() {
-        claimRows = List.of(claimRow());
+    void claimCreatesExactlyOneDeviceAndConsumesPin() {
+        claimRows = List.of(claimRow(ownerId(), Instant.now().plusSeconds(300), null));
         hiveNames = List.of("Hive A");
 
-        ClaimResponse response = service.claim(claimRequest(ACTIVATION_CODE), ownerId());
+        ClaimResponse response = service.claim(claimRequest(), ownerId());
 
         assertThat(response.status()).isEqualTo("assigned");
         assertThat(response.hiveName()).isEqualTo("Hive A");
         assertThat(sqls).anyMatch(sql -> sql.contains("INSERT INTO public.devices")
                 && sql.contains("claimed_by") && sql.contains(":uid"));
         assertThat(sqls).anyMatch(sql -> sql.contains("status = 'assigned'")
-                && sql.contains("claimed_by = :uid"));
+                && sql.contains("claimed_by = :uid")
+                && sql.contains("status = 'pin_verified'"));
+        assertThat(sqls).anyMatch(sql -> sql.contains("pin_consumed_at = now()"));
         assertThat(paramHistory).anyMatch(p -> ownerId().equals(p.get("uid")));
     }
 
@@ -270,7 +379,7 @@ class DeviceProvisioningServiceTest {
 
         assertThat(response.devices()).hasSize(1);
         String payload = response.toString();
-        assertThat(payload).doesNotContain("token_hash", "setup_token", "session", "http");
+        assertThat(payload).doesNotContain("token_hash", "setup_token", "session", "http", "pin");
         assertThat(response.devices().get(0).displayLabel()).isEqualTo(UID);
         assertThat(response.devices().get(0).status()).isEqualTo("Ready");
     }
@@ -293,31 +402,52 @@ class DeviceProvisioningServiceTest {
         return new BootstrapRequest(UID, secret, "ESP32", "1.0.0");
     }
 
-    private ClaimRequest claimRequest(String code) {
-        return new ClaimRequest(UID, code, HIVE_ID, "Kitchen sensor");
+    private VerifyPinRequest verifyRequest(String pin) {
+        return new VerifyPinRequest(UID, pin);
+    }
+
+    private ClaimRequest claimRequest() {
+        return new ClaimRequest(UID, HIVE_ID, "Kitchen sensor");
     }
 
     private static UUID ownerId() {
         return UUID.fromString(OWNER);
     }
 
-    private static Map<String, Object> registryRow(String uid, String hash) {
+    private static Map<String, Object> registryRow(String uid, String hash, String pinHash) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("device_uid", uid);
         row.put("activation_secret_hash", hash);
+        row.put("physical_pin_hash", pinHash);
         row.put("model", "ESP32");
         row.put("status", "factory_new");
+        row.put("pin_consumed_at", null);
         return row;
     }
 
-    private static Map<String, Object> claimRow() {
+    private static Map<String, Object> verifyRow(int failedAttempts, Instant lockedUntil) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", SESSION_ID);
         row.put("device_uid", UID);
-        row.put("activation_code_hash", DeviceAuthService.sha256Hex(ACTIVATION_CODE));
-        row.put("code_attempts", 0);
+        row.put("registry_status", "discovered");
+        row.put("physical_pin_hash", PIN_HASH);
+        row.put("pin_failed_attempts", failedAttempts);
+        row.put("pin_locked_until", lockedUntil);
+        row.put("pin_consumed_at", null);
+        return row;
+    }
+
+    private static Map<String, Object> claimRow(UUID verifiedBy, Instant verificationExpiry, Instant consumedAt) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", SESSION_ID);
+        row.put("device_uid", UID);
+        row.put("status", "pin_verified");
+        row.put("pin_verified_by", verifiedBy);
+        row.put("pin_verification_expires_at", verificationExpiry);
         row.put("registry_status", "discovered");
         row.put("model", "ESP32");
+        row.put("physical_pin_hash", PIN_HASH);
+        row.put("pin_consumed_at", consumedAt);
         return row;
     }
 
@@ -368,10 +498,12 @@ class DeviceProvisioningServiceTest {
     }
 
     private List<Map<String, Object>> rowsFor(String sql) {
-        if (sql.contains("device_factory_registry") && sql.contains("activation_secret_hash")) return registryRows;
+        if (sql.contains("SELECT device_uid, activation_secret_hash")) return registryRows;
         if (sql.contains("SELECT 1 FROM public.device_claim_sessions")) return openSessionRows;
-        if (sql.contains("s.activation_code_hash")) return claimRows;
+        if (sql.contains("r.pin_failed_attempts") && sql.contains("FOR UPDATE OF s, r")) return verifyPinRows;
+        if (sql.contains("s.pin_verified_by") && sql.contains("FOR UPDATE OF s")) return claimRows;
         if (sql.contains("RETURNING expires_at")) return insertReturningRows;
+        if (sql.contains("RETURNING pin_verification_expires_at")) return pinVerifiedRows;
         if (sql.contains("d.id AS linked_device_id")) return statusRows;
         if (sql.contains("d.provisioning_status, d.device_code")) return ownedDeviceRows;
         return List.of();

@@ -18,6 +18,8 @@ import com.honeychain.device.DeviceProvisioningDtos.ClaimResponse;
 import com.honeychain.device.DeviceProvisioningDtos.DiscoveredDevice;
 import com.honeychain.device.DeviceProvisioningDtos.DiscoveredResponse;
 import com.honeychain.device.DeviceProvisioningDtos.StatusResponse;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinRequest;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinResponse;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -70,9 +72,9 @@ class DeviceProvisioningControllerTest {
     }
 
     @Test
-    void bootstrapIsDeviceAuthenticatedAndDoesNotRequireDashboardJwt() throws Exception {
+    void bootstrapIsDeviceAuthenticatedAndReturnsNoTemporaryActivationCode() throws Exception {
         when(service.bootstrap(any())).thenReturn(new BootstrapResponse(
-                "discovered", UID, "ESP32", "482913", "setup-token", Instant.now().plusSeconds(600)));
+                "discovered", UID, "ESP32", "setup-token", Instant.now().plusSeconds(600)));
 
         mockMvc.perform(post("/api/device-provisioning/bootstrap")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -81,7 +83,8 @@ class DeviceProvisioningControllerTest {
                                 """))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.display_label").value(UID))
-                .andExpect(jsonPath("$.activation_code").value("482913"));
+                .andExpect(jsonPath("$.setup_token").value("setup-token"))
+                .andExpect(jsonPath("$.activation_code").doesNotExist());
 
         verify(service).bootstrap(any());
     }
@@ -118,13 +121,46 @@ class DeviceProvisioningControllerTest {
                 .andExpect(jsonPath("$.devices[0].display_label").value(UID))
                 .andExpect(jsonPath("$.devices[0].status").value("Ready"))
                 .andExpect(jsonPath("$.devices[0].token_hash").doesNotExist())
-                .andExpect(jsonPath("$.devices[0].session_id").doesNotExist());
+                .andExpect(jsonPath("$.devices[0].session_id").doesNotExist())
+                .andExpect(jsonPath("$.devices[0].pin").doesNotExist())
+                .andExpect(jsonPath("$.devices[0].physical_pin_hash").doesNotExist());
 
         verify(service).discovered();
     }
 
     @Test
-    void claimUsesJwtSubjectAndRejectsInvalidCodeShape() throws Exception {
+    void verifyPinRequiresJwtAndValidPinShape() throws Exception {
+        when(service.verifyPin(any(VerifyPinRequest.class), eq(UUID.fromString(SUB)))).thenReturn(
+                new VerifyPinResponse("pin_verified", UID, Instant.now().plusSeconds(300), "PIN verified."));
+
+        mockMvc.perform(post("/api/device-provisioning/verify-pin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"display_label":"HC-002","pin":"638291"}
+                                """))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/device-provisioning/verify-pin")
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"display_label":"HC-002","pin":"638291"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("pin_verified"));
+
+        mockMvc.perform(post("/api/device-provisioning/verify-pin")
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"display_label":"HC-002","pin":"12"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("pin")));
+    }
+
+    @Test
+    void claimUsesJwtSubjectAndRejectsMissingHive() throws Exception {
         when(service.claim(any(ClaimRequest.class), eq(UUID.fromString(SUB)))).thenReturn(new ClaimResponse(
                 "assigned", UID, "Hive A", "Sensor connected."));
 
@@ -132,7 +168,7 @@ class DeviceProvisioningControllerTest {
                         .header("Authorization", "Bearer " + TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"display_label":"HC-002","activation_code":"482913","hive_id":"22222222-2222-4222-8222-222222222222"}
+                                {"display_label":"HC-002","hive_id":"22222222-2222-4222-8222-222222222222"}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("assigned"));
@@ -143,9 +179,9 @@ class DeviceProvisioningControllerTest {
                         .header("Authorization", "Bearer " + TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"display_label":"HC-002","activation_code":"abc","hive_id":"22222222-2222-4222-8222-222222222222"}
+                                {"display_label":"HC-002"}
                                 """))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error", containsString("activationCode")));
+                .andExpect(jsonPath("$.error", containsString("hiveId")));
     }
 }

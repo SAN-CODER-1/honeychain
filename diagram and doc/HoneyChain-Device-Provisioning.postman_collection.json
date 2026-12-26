@@ -1,0 +1,552 @@
+{
+  "info": {
+    "_postman_id": "9f6d8f8e-6a7d-4f5e-9f4d-2c7b1a3e5d10",
+    "name": "Honey Chain - Device UID + Physical PIN Provisioning",
+    "description": "Simulates the full ESP32 lifecycle: factory bootstrap -> discovery -> physical PIN verification -> hive assignment -> one-time device token -> heartbeat/health/telemetry -> optional rotation/revocation. Before running, seed a factory device row with the SQL in the accompanying instructions, set farmer_jwt, and run 'List my hives' to capture hive_id.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8080", "type": "string" },
+    { "key": "device_uid", "value": "HC-POSTMAN-001", "type": "string" },
+    { "key": "factory_secret", "value": "factory-secret-postman-1234567890", "type": "string" },
+    { "key": "physical_pin", "value": "638291", "type": "string" },
+    { "key": "farmer_jwt", "value": "", "type": "string" },
+    { "key": "hive_id", "value": "", "type": "string" },
+    { "key": "setup_token", "value": "", "type": "string" },
+    { "key": "device_token", "value": "", "type": "string" },
+    { "key": "device_id", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "1. Farmer setup (JWT)",
+      "item": [
+        {
+          "name": "List my hives (captures hive_id)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/hives",
+              "host": ["{{base_url}}"],
+              "path": ["api", "hives"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 and hives returned', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.hives).to.be.an('array');",
+                  "  const hives = body.hives.filter(h => !h.is_sample);",
+                  "  const pick = hives[0] || body.hives[0];",
+                  "  pm.expect(pick, 'Create at least one non-sample hive before claiming').to.exist;",
+                  "  pm.collectionVariables.set('hive_id', pick.id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. ESP32 bootstrap and discovery",
+      "item": [
+        {
+          "name": "ESP32 - Bootstrap (captures setup_token)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_uid\": \"{{device_uid}}\",\n  \"activation_secret\": \"{{factory_secret}}\",\n  \"model\": \"ESP32\",\n  \"firmware_version\": \"1.0.0\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/bootstrap",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "bootstrap"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 discovered without temporary activation code', function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('discovered');",
+                  "  pm.expect(body.setup_token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body).to.not.have.property('activation_code');",
+                  "  pm.collectionVariables.set('setup_token', body.setup_token);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ESP32 - Poll status before claim (expect discovered)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Device-Setup-Token", "value": "{{setup_token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/status?device_uid={{device_uid}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "status"],
+              "query": [
+                { "key": "device_uid", "value": "{{device_uid}}" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('waiting for farmer, no token yet', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('discovered');",
+                  "  pm.expect(body.device_token).to.be.oneOf([null, undefined]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Farmer - List discovered devices",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/discovered",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "discovered"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('device is discovered and no secret fields leak', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const uid = pm.collectionVariables.get('device_uid');",
+                  "  const devices = pm.response.json().devices || [];",
+                  "  const found = devices.find(d => d.display_label === uid);",
+                  "  pm.expect(found, 'Device should be listed as discovered').to.exist;",
+                  "  pm.expect(found).to.not.have.property('pin');",
+                  "  pm.expect(found).to.not.have.property('physical_pin_hash');",
+                  "  pm.expect(found).to.not.have.property('setup_token');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Farmer verifies PIN and assigns hive",
+      "item": [
+        {
+          "name": "Farmer - Verify physical PIN",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"display_label\": \"{{device_uid}}\",\n  \"pin\": \"{{physical_pin}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/verify-pin",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "verify-pin"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PIN verified for this farmer', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('pin_verified');",
+                  "  pm.expect(body.display_label).to.eql(pm.collectionVariables.get('device_uid'));",
+                  "  pm.expect(body).to.not.have.property('pin');",
+                  "  pm.expect(body).to.not.have.property('physical_pin_hash');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Farmer - Claim and assign hive",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"display_label\": \"{{device_uid}}\",\n  \"hive_id\": \"{{hive_id}}\",\n  \"device_name\": \"Postman Sim Sensor\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/claim",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "claim"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('device assigned to owned hive', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('assigned');",
+                  "  pm.expect(body.display_label).to.eql(pm.collectionVariables.get('device_uid'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Device collects token and sends telemetry",
+      "item": [
+        {
+          "name": "ESP32 - Poll status after claim (captures device_token once)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Device-Setup-Token", "value": "{{setup_token}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/status?device_uid={{device_uid}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "status"],
+              "query": [
+                { "key": "device_uid", "value": "{{device_uid}}" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('provisioned and token delivered once', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('provisioned');",
+                  "  pm.expect(body.device_token).to.be.a('string').and.not.empty;",
+                  "  pm.collectionVariables.set('device_token', body.device_token);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ESP32 - Heartbeat",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Device-Token", "value": "{{device_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_code\": \"{{device_uid}}\",\n  \"firmware_version\": \"1.0.0\",\n  \"uptime_seconds\": 120,\n  \"wifi_rssi\": -58,\n  \"free_heap\": 180000,\n  \"device_status\": \"online\",\n  \"timestamp\": \"{{$isoTimestamp}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/ingest/heartbeat",
+              "host": ["{{base_url}}"],
+              "path": ["api", "ingest", "heartbeat"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('heartbeat accepted', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('ok');",
+                  "  pm.expect(body.next_heartbeat_seconds).to.be.a('number');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ESP32 - Health snapshot",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Device-Token", "value": "{{device_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_code\": \"{{device_uid}}\",\n  \"battery_voltage\": 3.9,\n  \"wifi_rssi\": -58,\n  \"battery_percentage\": 91,\n  \"signal_strength\": -58,\n  \"uptime_seconds\": 125,\n  \"device_status\": \"online\",\n  \"recorded_at\": \"{{$isoTimestamp}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/ingest/health",
+              "host": ["{{base_url}}"],
+              "path": ["api", "ingest", "health"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('health accepted', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "  pm.expect(pm.response.json().status).to.eql('ok');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ESP32 - Sensor reading (activates device)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Device-Token", "value": "{{device_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_code\": \"{{device_uid}}\",\n  \"temperature\": 34.2,\n  \"humidity\": 61.5,\n  \"weight_kg\": 28.4,\n  \"door_open\": false,\n  \"recorded_at\": \"{{$isoTimestamp}}\",\n  \"message_id\": \"{{$guid}}\",\n  \"sequence\": 1\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/ingest/readings",
+              "host": ["{{base_url}}"],
+              "path": ["api", "ingest", "readings"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('reading accepted and device activated', function () {",
+                  "  pm.response.to.have.status(202);",
+                  "  pm.expect(pm.response.json().status).to.eql('ok');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Farmer checks connected device",
+      "item": [
+        {
+          "name": "Farmer - List devices on hive (captures device_id)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/devices?hive_id={{hive_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "devices"],
+              "query": [
+                { "key": "hive_id", "value": "{{hive_id}}" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('provisioned device exists and is active', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const uid = pm.collectionVariables.get('device_uid');",
+                  "  const devices = pm.response.json().devices || [];",
+                  "  const found = devices.find(d => d.device_code === uid);",
+                  "  pm.expect(found, 'Claimed device should exist on the hive').to.exist;",
+                  "  pm.collectionVariables.set('device_id', found.id);",
+                  "  pm.expect(found.status).to.eql('active');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Farmer - Hive detail (shows sensor + latest reading)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/hives/{{hive_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "hives", "{{hive_id}}"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('hive detail returns latest reading', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.latest_reading).to.exist;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Optional - token rotation and removal",
+      "item": [
+        {
+          "name": "Farmer - Request token rotation",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/devices/{{device_id}}/token/rotate",
+              "host": ["{{base_url}}"],
+              "path": ["api", "devices", "{{device_id}}", "token", "rotate"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('rotation queued without exposing new token', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('pending');",
+                  "  pm.expect(body).to.not.have.property('device_token');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "ESP32 - Exchange token (updates device_token variable)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Device-Token", "value": "{{device_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"device_uid\": \"{{device_uid}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/device-provisioning/credential-exchange",
+              "host": ["{{base_url}}"],
+              "path": ["api", "device-provisioning", "credential-exchange"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('new token delivered once', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('rotated');",
+                  "  pm.expect(body.device_token).to.be.a('string').and.not.empty;",
+                  "  pm.collectionVariables.set('device_token', body.device_token);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Farmer - Remove sensor (re-arms physical PIN)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmer_jwt}}" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/devices/{{device_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "devices", "{{device_id}}"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('device removed', function () {",
+                  "  pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -74,7 +74,7 @@ const buttonSizes: Record<ButtonSize, string> = {
 }
 
 export function Button({
-  children, variant = 'primary', size = 'md', className, onClick, disabled, type = 'button',
+  children, variant = 'primary', size = 'md', className, onClick, disabled, type = 'button', id,
 }: {
   children: React.ReactNode
   variant?: ButtonVariant
@@ -83,9 +83,11 @@ export function Button({
   onClick?: () => void
   disabled?: boolean
   type?: 'button' | 'submit' | 'reset'
+  id?: string
 }) {
   return (
     <button
+      id={id}
       type={type}
       onClick={onClick}
       disabled={disabled}

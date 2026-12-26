@@ -123,12 +123,13 @@ public class HiveService {
                    a.location, h.installation_date AS installed_at,
                    d.id AS device_id,
                    CASE
-                     WHEN d.status = 'revoked' THEN 'revoked'
-                     WHEN d.status IN ('inactive', 'offline') THEN 'disconnected'
-                     WHEN d.status = 'active' AND d.last_seen_at IS NOT NULL
-                          AND d.last_seen_at >= now() - interval '2 minutes' THEN 'connected'
-                     WHEN d.status = 'active' THEN 'stale'
-                     ELSE d.status
+                     WHEN d.provisioning_status = 'revoked' THEN 'revoked'
+                     WHEN d.provisioning_status IN ('discovered', 'claimed', 'assigned') THEN 'provisioning'
+                     WHEN d.provisioning_status = 'provisioned' AND d.last_seen_at IS NULL THEN 'awaiting_first_communication'
+                     WHEN d.last_seen_at IS NOT NULL AND d.last_seen_at >= now() - interval '2 minutes' THEN 'connected'
+                     WHEN d.last_seen_at IS NOT NULL THEN 'disconnected'
+                     WHEN d.provisioning_status IN ('provisioned', 'active') THEN 'awaiting_first_communication'
+                     ELSE 'disconnected'
                    END AS device_status,
                    d.last_seen_at,
                    d.last_heartbeat_at,

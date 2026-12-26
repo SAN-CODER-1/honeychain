@@ -8,6 +8,8 @@ import type {
   ClaimDeviceResponse,
   DiscoveredDeviceDto,
   DiscoveredDevicesResponse,
+  VerifyDevicePinRequest,
+  VerifyDevicePinResponse,
 } from '@/types/api'
 
 /**
@@ -40,6 +42,14 @@ export function useDiscoveredDevices() {
     error: query.error ? apiClient.errorMessage(query.error) : null,
     reload,
   }
+}
+
+export function verifyDevicePin(request: VerifyDevicePinRequest): Promise<VerifyDevicePinResponse> {
+  return apiClient.post<VerifyDevicePinResponse>('/api/device-provisioning/verify-pin', request)
+    .then(result => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.discoveredDevices() })
+      return result
+    })
 }
 
 export function claimDevice(request: ClaimDeviceRequest): Promise<ClaimDeviceResponse> {

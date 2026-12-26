@@ -34,6 +34,24 @@ honeychain:
   # pg_cron (Module 25 in the SQL file) already aggregates every minute.
   # Turn this on only if you did NOT enable pg_cron.
   aggregation-fallback-enabled: false
+  device-simulator:
+    # Local development only: enables POST /api/dev/simulator/factory-devices so the dashboard
+    # ESP32 simulator can seed a factory device without manual SQL. Never enable in production.
+    enabled: ${DEVICE_SIMULATOR_ENABLED:false}
   cache:
     # Redis read-through cache with automatic DB fallback when Redis is unavailable.
     enabled: ${CACHE_ENABLED:true}
+  rate-limit:
+    # Redis-backed distributed limits per IP / user / device with local fallback.
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    # Direct peers allowed to supply X-Forwarded-For / X-Real-IP (IPs or CIDR, comma-separated).
+    trusted-proxies: "${RATE_LIMIT_TRUSTED_PROXIES:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
+    window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
+    public-per-ip: ${RATE_LIMIT_PUBLIC_PER_IP:120}
+    provisioning-per-ip: ${RATE_LIMIT_PROVISIONING_PER_IP:60}
+    ingest-per-ip: ${RATE_LIMIT_INGEST_PER_IP:6000}
+    ingest-per-device: ${RATE_LIMIT_INGEST_PER_DEVICE:60}
+    reads-per-user: ${RATE_LIMIT_READS_PER_USER:600}
+    mutations-per-user: ${RATE_LIMIT_MUTATIONS_PER_USER:120}
+    sensitive-mutations-per-user: ${RATE_LIMIT_SENSITIVE_MUTATIONS_PER_USER:30}
+    redis-failure-cooldown-ms: ${RATE_LIMIT_REDIS_COOLDOWN_MS:5000}

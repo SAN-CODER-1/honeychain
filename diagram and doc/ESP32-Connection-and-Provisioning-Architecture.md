@@ -12,10 +12,11 @@ Companion files:
 
 ## 1. Outcome
 
-A farmer creates an apiary and hive, puts a new sensor into Wi-Fi setup mode,
-sees **New sensor discovered — Sensor HC-002 — Ready** in the dashboard,
-enters the 6-digit code shown by the sensor, chooses one of their own hives,
-and the sensor becomes usable only after its **first successful reading**.
+A farmer creates an apiary and hive, powers on a factory-provisioned sensor,
+sees **New sensor discovered — Sensor HC-002 — Ready** in the dashboard, enters
+the 6-digit physical PIN printed on the sensor enclosure, chooses one of their
+own hives, and the sensor becomes usable only after its **first successful
+reading**.
 
 The farmer interface never displays pairing session IDs, UUIDs, token hashes,
 raw credentials, or API endpoints.
@@ -32,13 +33,14 @@ can read these tables; they are not granted to Supabase `anon` or
 | Value | Persistence | Delivery |
 |---|---|---|
 | Factory activation secret | Hash only | Out-of-band at manufacture; sent by device once |
-| Activation code (6 digits) | Hash only | Bootstrap response, then displayed by the sensor |
+| Physical PIN (6 digits) | bcrypt hash only in `device_factory_registry.physical_pin_hash` | Printed on the device enclosure; entered by the farmer in the dashboard |
 | Setup token | Hash only | Bootstrap response; invalidated after device token delivery |
 | Device token | Hash only (`SHA-256`, lowercase hex) | Once via device status poll or rotation exchange |
 
 `DeviceAuthService` compares hashes with `MessageDigest.isEqual` (constant
 time) and rejects revoked devices. Tokens are 32 random bytes encoded as
-base64url; codes are random 6-digit values.
+base64url; PINs are hashed with bcrypt because a 6-digit keyspace is too small
+for fast unsalted hashing.
 
 ## 3. Lifecycle
 
@@ -46,15 +48,21 @@ base64url; codes are random 6-digit values.
 the same transaction:
 
 ```
-factory_new → discovered → assigned → provisioned → active → revoked
-                  ↓            ↓           ↓
-               expired      revoked     revoked
+factory_new → discovered → pin_verified → assigned → provisioned → active → revoked
+                  ↓             ↓             ↓           ↓
+               expired       expired       revoked     revoked
 ```
 
 - Discovery window: **10 minutes**; a claimed session that is not provisioned
   within **24 hours** also expires.
-- Claim allows **5** wrong activation codes before failing the session.
-- Claim requires a hive owned by the JWT `sub` (`apiaries.created_by`).
+- PIN verification is bound to the authenticated farmer and expires after
+  **5 minutes**. The 6-digit PIN is compared against its bcrypt hash.
+- Failed PIN attempts are persisted on the factory registry; **5** consecutive
+  failures lock the device for **15 minutes**, and the lock survives new
+  bootstrap sessions. A successful claim consumes the PIN
+  (`pin_consumed_at`).
+- Claim requires a `pin_verified` session completed by the same JWT subject and
+  a hive owned by that subject (`apiaries.created_by`).
 - Claim creates **exactly one** `devices` row in `assigned` state.
 - Status poll generates the device token, stores only its hash, clears the
   setup-token hash, and returns the token **once**.
@@ -67,15 +75,23 @@ migration so current telemetry keeps working unchanged.
 
 ## 4. Data model
 
-Applied migration: `honeychain_device_provisioning`
-(file: `database/20261129_device_provisioning_migration.sql`).
+Applied migrations: `honeychain_device_provisioning`
+(file: `database/20261129_device_provisioning_migration.sql`) and
+`device_pin_provisioning`
+(file: `database/20261225_device_pin_provisioning_migration.sql`). The PIN
+migration adds `physical_pin_hash`, `pin_failed_attempts`, `pin_locked_until`,
+`pin_consumed_at` to the factory registry and `pin_verified_at`,
+`pin_verified_by`, `pin_verification_expires_at` plus the `pin_verified` status
+to claim sessions; it leaves existing active/provisioned devices working.
 
 - `devices` gained `provisioning_status`, `claimed_by`, `claimed_at`,
   `activated_at`, `pending_rotation`, `token_rotated_at`, `token_revoked_at`,
   plus status/ownership indexes.
 - `device_factory_registry` — factory trust anchor, status, registered device.
-- `device_claim_sessions` — hashed code/setup token, attempts, expiry, owner,
-  hive and device links, one open session per device UID.
+- `device_claim_sessions` — hashed setup token, PIN verification state
+  (verified-at/by/expires), expiry, owner, hive and device links, one open
+  session per device UID. Legacy `activation_code_hash` remains nullable for
+  backward compatibility.
 - `device_credentials` — current/pending/revoked token hashes, one active and
   one pending per device.
 - All three new tables have RLS enabled and **no** `anon`/`authenticated`
@@ -88,7 +104,9 @@ Applied migration: `honeychain_device_provisioning`
 2. ESP32 calls `POST /api/device-provisioning/bootstrap` over HTTPS.
 3. Backend verifies the factory secret hash and opens a short-lived session.
 4. Dashboard polls `GET /api/device-provisioning/discovered` every 10 s.
-5. Farmer enters the code and selects an owned hive; backend verifies both.
+5. Farmer enters the physical PIN printed on the device; backend verifies it
+   and binds the verification to that farmer for 5 minutes. The farmer then
+   selects an owned hive and confirms assignment.
 6. ESP32 polls `GET /api/device-provisioning/status` and receives its token once.
 7. ESP32 posts telemetry with `X-Device-Token`; backend activates the device.
 8. Dashboard shows the live reading (`Online · Last reading: Just now`).
@@ -99,9 +117,9 @@ See `Device-Provisioning-API-Contract.md` for exact payloads and error codes.
 
 | File | Role |
 |---|---|
-| `common/DeviceAuthService.java` | Token generation, SHA-256 hashing, constant-time comparison, device authentication (rejects revoked) |
+| `common/DeviceAuthService.java` | Token generation, SHA-256 hashing, bcrypt PIN hashing/verification, constant-time comparison, device authentication (rejects revoked) |
 | `device/DeviceProvisioningDtos.java` | Wire DTOs; no hashes or session IDs in farmer-facing records |
-| `device/DeviceProvisioningService.java` | Bootstrap, discovery, claim, status/token delivery, exchange, rotate, revoke, first-reading activation |
+| `device/DeviceProvisioningService.java` | Bootstrap, discovery, PIN verification, claim/assignment, status/token delivery, exchange, rotate, revoke, first-reading activation |
 | `device/DeviceProvisioningController.java` | Device-facing endpoints and JWT-protected farmer endpoints |
 | `device/DeviceController.java` | `POST /api/devices/{id}/token/rotate`, `/token/revoke` |
 | `ingest/IngestService.java` | Activates provisioning state after an accepted reading |
@@ -113,7 +131,7 @@ See `Device-Provisioning-API-Contract.md` for exact payloads and error codes.
 | File | Role |
 |---|---|
 | `src/hooks/useDeviceProvisioning.ts` | Live discovery polling and claim call; no secrets in DTOs |
-| `src/pages/HivesPage.tsx` | "New sensor discovered", "Ready", "Connect to a hive", activation-code form |
+| `src/pages/HivesPage.tsx` | "New sensor discovered", Device UID, physical-PIN verification, then hive selection and confirmation |
 | `src/pages/HiveDetailPage.tsx` | `Online` and `Last reading: …` for connected sensors |
 | `src/hooks/useData.ts`, `src/lib/supabase.ts` | Carries device status/last-seen fields; hive reload after claim |
 | `src/lib/apiClient.ts` | Adds `post()`; all browser calls still use the shared REST client |
@@ -121,32 +139,39 @@ See `Device-Provisioning-API-Contract.md` for exact payloads and error codes.
 ## 8. Operational setup
 
 Before a physical device can bootstrap, an operator must pre-provision its
-identity. Compute the hash outside the application, store **only** the hash,
-and deliver the raw secret to the manufacturing/device process out-of-band:
+identity. Compute the hashes outside the application, store **only** the
+hashes, print the raw PIN on the physical device label, and deliver the raw
+factory secret to the manufacturing/device process out-of-band:
 
 ```sql
--- Replace placeholders; never store the raw secret in the repository.
+-- Replace placeholders; never store raw secrets or the raw PIN in the repository.
+-- physical_pin_hash is a bcrypt hash (cost 10, 60 chars, prefixed "$2a$"/"$2b$").
 INSERT INTO public.device_factory_registry
-    (device_uid, activation_secret_hash, model, hardware_revision)
+    (device_uid, activation_secret_hash, physical_pin_hash, model, hardware_revision)
 VALUES
-    ('HC-002', '<lowercase sha256 hex of the one-time secret>', 'ESP32', 'rev1');
+    ('HC-002', '<lowercase sha256 hex of the factory secret>', '<bcrypt hash of the 6-digit PIN>', 'ESP32', 'rev1');
 ```
 
-To re-authorise an expired/failed device, rotate its one-time secret in the
-registry and reset its status to `factory_new` (with its registered device
-cleared). No such operation is part of the application's public API.
+The bcrypt hash can be generated outside the application with any bcrypt tool
+at cost 10; the Spring helper is `DeviceAuthService.hashPin("638291")`. Do not
+store the raw PIN in the database or send it through any API.
+
+To re-arm a device removed by its owner, the backend resets its registry row to
+`factory_new`, clears the claim/consumed/lockout state, and re-arms the same
+physical PIN. Rotating the factory secret remains an operator action outside
+the public API.
 
 ## 9. Validation performed
 
-- `mvn test` with the configured DB/JWT environment: **65 tests, 0 failures,
-  0 errors, BUILD SUCCESS**. Includes new tests for factory identity rejection,
-  wrong secret, code replay/attempts, hive ownership, single-delivery token,
-  rotation, revocation, first-reading activation, harmless farmer payloads,
-  JWT requirements, request validation, and a transactional real-database
-  full-flow integration test that leaves no rows behind.
-- `npm run lint`: **exit 0** (existing non-blocking React fast-refresh /
-  set-state-in-effect warnings remain).
-- `npm run build`: **exit 0** (2466 modules transformed).
+- `mvn test` with the configured DB/JWT environment: **120 tests, 0 failures,
+  0 errors, BUILD SUCCESS**. Includes tests for factory identity rejection,
+  wrong secret, missing PIN configuration, wrong/expired/locked PINs,
+  5-attempt lockout persisting across sessions, owner-bound PIN verification,
+  hive ownership, single-delivery token, rotation, revocation, first-reading
+  activation, harmless farmer/discovery payloads, JWT requirements, request
+  validation, and a transactional real-database full-flow integration test
+  that leaves no rows behind.
+- `npm run build`: **exit 0** (TypeScript + Vite production build).
 
 ## 10. Known limitations / not claimed
 

@@ -134,9 +134,20 @@ export interface DiscoveredDevicesResponse {
   devices: DiscoveredDeviceDto[]
 }
 
+export interface VerifyDevicePinRequest {
+  display_label: string
+  pin: string
+}
+
+export interface VerifyDevicePinResponse {
+  status: string
+  display_label: string
+  expires_at: string
+  message: string
+}
+
 export interface ClaimDeviceRequest {
   display_label: string
-  activation_code: string
   hive_id: string
   device_name?: string
 }

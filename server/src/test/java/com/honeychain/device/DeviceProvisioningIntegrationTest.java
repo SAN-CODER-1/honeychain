@@ -11,6 +11,8 @@ import com.honeychain.device.DeviceProvisioningDtos.BootstrapResponse;
 import com.honeychain.device.DeviceProvisioningDtos.ClaimRequest;
 import com.honeychain.device.DeviceProvisioningDtos.ClaimResponse;
 import com.honeychain.device.DeviceProvisioningDtos.StatusResponse;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinRequest;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinResponse;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -55,28 +57,32 @@ class DeviceProvisioningIntegrationTest {
         UUID hiveId = (UUID) ownedHive.get("hive_id");
         String uid = "HC-IT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         String factorySecret = "integration-factory-secret-" + UUID.randomUUID();
+        String physicalPin = "638291";
 
         jdbc.sql("""
                 INSERT INTO public.device_factory_registry
-                    (device_uid, activation_secret_hash, model)
-                VALUES (:uid, :hash, 'ESP32')
+                    (device_uid, activation_secret_hash, physical_pin_hash, model)
+                VALUES (:uid, :hash, :pin_hash, 'ESP32')
                 """)
                 .param("uid", uid)
                 .param("hash", DeviceAuthService.sha256Hex(factorySecret))
+                .param("pin_hash", DeviceAuthService.hashPin(physicalPin))
                 .update();
 
-        // 1. Factory-backed bootstrap creates a one-time code and setup token.
+        // 1. Factory-backed bootstrap creates a setup token but no temporary activation code.
         BootstrapResponse boot = service.bootstrap(
                 new BootstrapRequest(uid, factorySecret, "ESP32", "1.0.0"));
         assertThat(boot.status()).isEqualTo("discovered");
-        assertThat(boot.activationCode()).matches("^\\d{6}$");
         assertThat(boot.setupToken()).isNotBlank();
         assertThat(service.discovered().devices())
                 .anySatisfy(device -> assertThat(device.displayLabel()).isEqualTo(uid));
 
-        // 2. Farmer claim verifies code + owned hive and creates exactly one device.
+        // 2. Farmer verifies the printed physical PIN, then assigns an owned hive.
+        VerifyPinResponse verified = service.verifyPin(
+                new VerifyPinRequest(uid, physicalPin), ownerId);
+        assertThat(verified.status()).isEqualTo("pin_verified");
         ClaimResponse claim = service.claim(
-                new ClaimRequest(uid, boot.activationCode(), hiveId, "Integration sensor"), ownerId);
+                new ClaimRequest(uid, hiveId, "Integration sensor"), ownerId);
         assertThat(claim.status()).isEqualTo("assigned");
         Long devices = jdbc.sql("SELECT count(*) FROM public.devices WHERE device_code = :uid")
                 .param("uid", uid).query(Long.class).single();

@@ -205,6 +205,16 @@ class HiveServiceTest {
     }
 
     @Test
+    void listAndDetailQueriesUseTheSameDeviceConnectionStatusRules() {
+        for (String sql : new String[]{HiveService.LIST_HIVES_SQL, HiveService.HIVE_BY_ID_SQL}) {
+            assertThat(sql)
+                    .contains("WHEN d.provisioning_status IN ('discovered', 'claimed', 'assigned') THEN 'provisioning'")
+                    .contains("WHEN d.provisioning_status = 'provisioned' AND d.last_seen_at IS NULL THEN 'awaiting_first_communication'")
+                    .contains("WHEN d.provisioning_status IN ('provisioned', 'active') THEN 'awaiting_first_communication'");
+        }
+    }
+
+    @Test
     void recalibrationClearsStaleHarvestGoalThresholdsWithOwnershipFilter() {
         assertThat(HiveService.CLEAR_STALE_GOAL_EVENTS_SQL)
                 .contains("DELETE FROM public.hive_harvest_goal_events")

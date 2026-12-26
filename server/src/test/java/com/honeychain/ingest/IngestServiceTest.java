@@ -16,6 +16,9 @@ import com.honeychain.device.DeviceProvisioningService;
 import com.honeychain.ingest.IngestDtos.HealthRequest;
 import com.honeychain.ingest.IngestDtos.HeartbeatRequest;
 import com.honeychain.ingest.IngestDtos.ReadingRequest;
+import com.honeychain.ratelimit.RateLimitExceededException;
+import com.honeychain.ratelimit.RateLimitProperties;
+import com.honeychain.ratelimit.RateLimitService;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
@@ -49,14 +52,23 @@ class IngestServiceTest {
     private DeviceEventService events;
 
     private IngestService service;
+    private RateLimitProperties rateLimitProperties;
     private final StringBuilder sqlLog = new StringBuilder();
     private int sensorInsertRows = 1;
 
     @BeforeEach
     void setUp() {
-        service = new IngestService(jdbc, auth, provisioning, events);
+        rateLimitProperties = new RateLimitProperties();
+        rateLimitProperties.setEnabled(true);
+        rateLimitProperties.setIngestPerDevice(60);
+        service = newService();
         when(auth.authenticate(UID, "device-token")).thenReturn(new Device(DEVICE_ID, HIVE_ID, "provisioned"));
         when(jdbc.sql(anyString())).thenAnswer(invocation -> fakeSpec(invocation.getArgument(0)));
+    }
+
+    private IngestService newService() {
+        RateLimitService limiter = new RateLimitService(null, rateLimitProperties);
+        return new IngestService(jdbc, auth, provisioning, events, limiter, rateLimitProperties);
     }
 
     @Test
@@ -64,6 +76,9 @@ class IngestServiceTest {
         service.recordReading(reading(), "device-token");
 
         assertThat(sqlLog.toString()).contains("INSERT INTO public.sensor_readings");
+        assertThat(sqlLog.toString())
+                .contains("last_telemetry_at = NOW()")
+                .doesNotContain("INTERVAL '30 seconds'");
         verify(provisioning).activateOnFirstReading(DEVICE_ID);
     }
 
@@ -115,8 +130,26 @@ class IngestServiceTest {
         assertThat(response.status()).isEqualTo("ok");
         assertThat(response.serverTime()).isNotNull();
         assertThat(response.nextHeartbeatSeconds()).isEqualTo(30);
-        assertThat(sqlLog.toString()).contains("last_heartbeat_at = NOW()");
+        assertThat(sqlLog.toString())
+                .contains("last_heartbeat_at = NOW()")
+                .doesNotContain("INTERVAL '30 seconds'");
         verify(provisioning).activateOnFirstReading(DEVICE_ID);
+    }
+
+    @Test
+    void perDeviceIngestLimitRejectsBurstAfterAuthentication() {
+        rateLimitProperties.setIngestPerDevice(1);
+        IngestService limited = newService();
+
+        limited.recordReading(reading(), "device-token");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> limited.recordReading(reading(), "device-token"))
+                .isInstanceOf(RateLimitExceededException.class)
+                .satisfies(error -> assertThat(((RateLimitExceededException) error).decision().allowed())
+                        .isFalse());
+
+        // Rejected requests never reach persistence side effects.
+        verify(provisioning, org.mockito.Mockito.times(1)).activateOnFirstReading(DEVICE_ID);
     }
 
     private ReadingRequest reading() {

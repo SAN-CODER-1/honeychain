@@ -12,6 +12,8 @@ import com.honeychain.device.DeviceProvisioningDtos.DiscoveredResponse;
 import com.honeychain.device.DeviceProvisioningDtos.RevokeResponse;
 import com.honeychain.device.DeviceProvisioningDtos.RotateResponse;
 import com.honeychain.device.DeviceProvisioningDtos.StatusResponse;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinRequest;
+import com.honeychain.device.DeviceProvisioningDtos.VerifyPinResponse;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -31,19 +33,19 @@ import org.springframework.web.server.ResponseStatusException;
  * ESP32 connection and provisioning workflow.
  *
  * Factory registry is the only trust anchor. A device proves possession of its
- * one-time factory activation secret to bootstrap; a farmer then proves hive
- * ownership with a Supabase JWT and enters the single-use activation code shown
- * by the device. Only after that claim is a device token generated, and it is
+ * factory activation secret to bootstrap; a farmer then proves hive ownership
+ * with a Supabase JWT and enters the physical PIN printed on the device
+ * enclosure. Only after that claim is a device token generated, and it is
  * returned exactly once over the device's authenticated status poll.
  *
- * No raw secret, activation code, setup token, or device token is persisted.
+ * No raw secret, physical PIN, setup token, or device token is persisted.
  */
 @Service
 @Transactional(readOnly = true)
 public class DeviceProvisioningService {
 
-    private static final int ACTIVATION_CODE_DIGITS = 6;
-    private static final int MAX_CODE_ATTEMPTS = 5;
+    private static final int MAX_PIN_ATTEMPTS = 5;
+    private static final int PIN_VERIFICATION_MINUTES = 5;
 
     private final JdbcClient jdbc;
     private final DeviceAuthService deviceAuth;
@@ -71,7 +73,7 @@ public class DeviceProvisioningService {
         }
 
         Map<String, Object> registry = jdbc.sql("""
-                SELECT device_uid, activation_secret_hash, model, status, registered_device_id
+                SELECT device_uid, activation_secret_hash, physical_pin_hash, model, status, registered_device_id
                 FROM public.device_factory_registry
                 WHERE device_uid = :uid
                 """)
@@ -104,12 +106,28 @@ public class DeviceProvisioningService {
                     "Device has already been connected. Remove the sensor from the hive dashboard before re-provisioning.");
         }
 
+        if (registry.get("physical_pin_hash") == null) {
+            throw error(HttpStatus.FORBIDDEN,
+                    "Device is not configured for physical PIN claiming. Complete factory provisioning first.");
+        }
+        if (registry.get("pin_consumed_at") != null && "factory_new".equals(registryStatus)) {
+            // Defensive: an owner removal should clear pin_consumed_at, but never leave a stale lock.
+            jdbc.sql("""
+                    UPDATE public.device_factory_registry
+                    SET pin_consumed_at = NULL, pin_failed_attempts = 0, pin_locked_until = NULL,
+                        updated_at = now()
+                    WHERE device_uid = :uid
+                    """)
+                    .param("uid", uid)
+                    .update();
+        }
+
         expireStaleSessions();
 
         Integer openSession = jdbc.sql("""
                 SELECT 1 FROM public.device_claim_sessions
                 WHERE device_uid = :uid
-                  AND status IN ('discovered', 'claimed', 'assigned', 'provisioned')
+                  AND status IN ('discovered', 'pin_verified', 'claimed', 'assigned', 'provisioned')
                 LIMIT 1
                 """)
                 .param("uid", uid)
@@ -118,7 +136,6 @@ public class DeviceProvisioningService {
             throw error(HttpStatus.CONFLICT, "Device is already waiting to be connected");
         }
 
-        String activationCode = DeviceAuthService.generateNumericCode(ACTIVATION_CODE_DIGITS);
         String setupToken = DeviceAuthService.generateToken();
         String model = registry.get("model") == null ? "ESP32" : (String) registry.get("model");
 
@@ -128,13 +145,12 @@ public class DeviceProvisioningService {
         try {
             Map<String, Object> inserted = jdbc.sql("""
                     INSERT INTO public.device_claim_sessions
-                        (device_uid, status, activation_code_hash, setup_token_hash, expires_at)
-                    VALUES (:uid, 'discovered', :code_hash, :setup_hash,
+                        (device_uid, status, setup_token_hash, expires_at)
+                    VALUES (:uid, 'discovered', :setup_hash,
                             now() + interval '10 minutes')
                     RETURNING expires_at
                     """)
                     .param("uid", uid)
-                    .param("code_hash", DeviceAuthService.sha256Hex(activationCode))
                     .param("setup_hash", DeviceAuthService.sha256Hex(setupToken))
                     .query().singleRow();
             expiresAt = instant(inserted.get("expires_at"));
@@ -145,13 +161,13 @@ public class DeviceProvisioningService {
         jdbc.sql("""
                 UPDATE public.device_factory_registry
                 SET status = 'discovered', updated_at = now()
-                WHERE device_uid = :uid AND status IN ('factory_new', 'assigned', 'provisioned')
+                WHERE device_uid = :uid AND status IN ('factory_new', 'discovered', 'assigned', 'provisioned')
                 """)
                 .param("uid", uid)
                 .update();
 
         return new BootstrapResponse(
-                "discovered", uid, model, activationCode, setupToken, expiresAt);
+                "discovered", uid, model, setupToken, expiresAt);
     }
 
     @Transactional
@@ -161,17 +177,120 @@ public class DeviceProvisioningService {
                 SELECT s.device_uid, r.model, s.status, s.discovered_at, s.expires_at
                 FROM public.device_claim_sessions s
                 JOIN public.device_factory_registry r ON r.device_uid = s.device_uid
-                WHERE s.status = 'discovered' AND s.expires_at > now()
+                WHERE s.status IN ('discovered', 'pin_verified') AND s.expires_at > now()
                 ORDER BY s.discovered_at DESC, s.device_uid
                 """)
                 .query((rs, rowNum) -> new DiscoveredDevice(
                         rs.getString("device_uid"),
                         rs.getString("model"),
-                        "Ready",
+                        "pin_verified".equals(rs.getString("status")) ? "PIN verified" : "Ready",
                         instant(rs.getObject("discovered_at", OffsetDateTime.class)),
                         instant(rs.getObject("expires_at", OffsetDateTime.class))))
                 .list();
         return new DiscoveredResponse(devices);
+    }
+
+    /**
+     * Verifies the physical PIN printed on the enclosure. Attempts are persisted on the
+     * factory registry so restarting discovery cannot reset the lockout. Successful
+     * verification is bound to the authenticated user and expires quickly.
+     */
+    @Transactional
+    public VerifyPinResponse verifyPin(VerifyPinRequest request, UUID userId) {
+        expireStaleSessions();
+        String uid = normalizeUid(request.displayLabel());
+        String pin = request.pin() == null ? null : request.pin().trim();
+        if (uid == null || pin == null || !pin.matches("^\\d{6}$")) {
+            throw error(HttpStatus.BAD_REQUEST, "Invalid device or PIN");
+        }
+
+        Map<String, Object> row = jdbc.sql("""
+                SELECT s.id, s.device_uid, r.status AS registry_status, r.physical_pin_hash,
+                       r.pin_failed_attempts, r.pin_locked_until, r.pin_consumed_at
+                FROM public.device_claim_sessions s
+                JOIN public.device_factory_registry r ON r.device_uid = s.device_uid
+                WHERE s.device_uid = :uid
+                  AND s.status IN ('discovered', 'pin_verified')
+                  AND s.expires_at > now()
+                FOR UPDATE OF s, r
+                """)
+                .param("uid", uid)
+                .query().listOfRows().stream().findFirst()
+                .orElseThrow(() -> error(HttpStatus.BAD_REQUEST, "Invalid device or PIN"));
+
+        String pinHash = (String) row.get("physical_pin_hash");
+        String registryStatus = (String) row.get("registry_status");
+        if (pinHash == null || row.get("pin_consumed_at") != null
+                || List.of("assigned", "provisioned", "active", "revoked", "retired").contains(registryStatus)) {
+            throw error(HttpStatus.CONFLICT, "Device is not available for claiming");
+        }
+
+        Instant lockedUntil = instant(row.get("pin_locked_until"));
+        Instant now = Instant.now();
+        if (lockedUntil != null && lockedUntil.isAfter(now)) {
+            throw error(HttpStatus.TOO_MANY_REQUESTS,
+                    "Too many incorrect PIN attempts. Try again in 15 minutes.");
+        }
+
+        if (!DeviceAuthService.verifyPin(pin, pinHash)) {
+            int previousAttempts = lockedUntil != null ? 0
+                    : (row.get("pin_failed_attempts") == null ? 0
+                    : ((Number) row.get("pin_failed_attempts")).intValue());
+            int attempts = Math.min(previousAttempts + 1, MAX_PIN_ATTEMPTS);
+            if (attempts >= MAX_PIN_ATTEMPTS) {
+                jdbc.sql("""
+                        UPDATE public.device_factory_registry
+                        SET pin_failed_attempts = :attempts,
+                            pin_locked_until = now() + interval '15 minutes',
+                            updated_at = now()
+                        WHERE device_uid = :uid
+                        """)
+                        .param("attempts", attempts)
+                        .param("uid", uid)
+                        .update();
+                throw error(HttpStatus.TOO_MANY_REQUESTS,
+                        "Too many incorrect PIN attempts. Try again in 15 minutes.");
+            }
+            jdbc.sql("""
+                    UPDATE public.device_factory_registry
+                    SET pin_failed_attempts = :attempts,
+                        pin_locked_until = NULL,
+                        updated_at = now()
+                    WHERE device_uid = :uid
+                    """)
+                    .param("attempts", attempts)
+                    .param("uid", uid)
+                    .update();
+            throw error(HttpStatus.BAD_REQUEST, "Invalid device or PIN");
+        }
+
+        jdbc.sql("""
+                UPDATE public.device_factory_registry
+                SET pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = now()
+                WHERE device_uid = :uid
+                """)
+                .param("uid", uid)
+                .update();
+
+        Map<String, Object> verified = jdbc.sql("""
+                UPDATE public.device_claim_sessions
+                SET status = 'pin_verified',
+                    pin_verified_at = now(),
+                    pin_verified_by = :uid,
+                    pin_verification_expires_at = now() + interval '5 minutes',
+                    updated_at = now()
+                WHERE id = :id AND status IN ('discovered', 'pin_verified')
+                RETURNING pin_verification_expires_at
+                """)
+                .param("uid", userId)
+                .param("id", row.get("id"))
+                .query().singleRow();
+
+        return new VerifyPinResponse(
+                "pin_verified",
+                uid,
+                instant(verified.get("pin_verification_expires_at")),
+                "Device PIN verified. Choose a hive to connect.");
     }
 
     @Transactional
@@ -181,42 +300,37 @@ public class DeviceProvisioningService {
         if (uid == null) {
             throw error(HttpStatus.BAD_REQUEST, "Invalid device identity");
         }
-        String code = request.activationCode() == null ? "" : request.activationCode().trim();
 
         Map<String, Object> session = jdbc.sql("""
-                SELECT s.id, s.device_uid, s.activation_code_hash, s.code_attempts,
-                       r.status AS registry_status, r.model
+                SELECT s.id, s.device_uid, s.status, s.pin_verified_by,
+                       s.pin_verification_expires_at,
+                       r.status AS registry_status, r.model, r.physical_pin_hash,
+                       r.pin_consumed_at
                 FROM public.device_claim_sessions s
                 JOIN public.device_factory_registry r ON r.device_uid = s.device_uid
                 WHERE s.device_uid = :uid
-                  AND s.status = 'discovered'
+                  AND s.status = 'pin_verified'
                   AND s.expires_at > now()
                 FOR UPDATE OF s
                 """)
                 .param("uid", uid)
                 .query().listOfRows().stream().findFirst()
-                .orElseThrow(() -> error(HttpStatus.BAD_REQUEST, "Invalid or expired activation code"));
+                .orElseThrow(() -> error(HttpStatus.BAD_REQUEST,
+                        "Verify the device PIN before connecting it"));
 
-        if (!DeviceAuthService.secureEquals(
-                DeviceAuthService.sha256Hex(code), (String) session.get("activation_code_hash"))) {
-            int attempts = ((Number) session.get("code_attempts")).intValue() + 1;
-            jdbc.sql("""
-                    UPDATE public.device_claim_sessions
-                    SET code_attempts = LEAST(code_attempts + 1, 10),
-                        status = CASE WHEN code_attempts + 1 >= :max THEN 'failed' ELSE status END
-                    WHERE id = :id
-                    """)
-                    .param("id", session.get("id"))
-                    .param("max", MAX_CODE_ATTEMPTS)
-                    .update();
-            if (attempts >= MAX_CODE_ATTEMPTS) {
-                throw error(HttpStatus.TOO_MANY_REQUESTS, "Too many activation attempts");
-            }
-            throw error(HttpStatus.BAD_REQUEST, "Invalid or expired activation code");
+        UUID verifiedBy = uuid(session.get("pin_verified_by"));
+        if (verifiedBy == null || !verifiedBy.equals(userId)) {
+            throw error(HttpStatus.BAD_REQUEST, "Verify the device PIN before connecting it");
+        }
+        Instant verificationExpiry = instant(session.get("pin_verification_expires_at"));
+        if (verificationExpiry == null || !verificationExpiry.isAfter(Instant.now())) {
+            throw error(HttpStatus.BAD_REQUEST, "PIN verification expired. Verify the device PIN again.");
         }
 
         String registryStatus = (String) session.get("registry_status");
-        if (List.of("assigned", "provisioned", "active", "revoked", "retired").contains(registryStatus)) {
+        if (registryStatus == null || session.get("physical_pin_hash") == null
+                || session.get("pin_consumed_at") != null
+                || List.of("assigned", "provisioned", "active", "revoked", "retired").contains(registryStatus)) {
             throw error(HttpStatus.CONFLICT, "Device has already been connected");
         }
 
@@ -229,15 +343,15 @@ public class DeviceProvisioningService {
                 SELECT d.id
                 FROM public.devices d
                 JOIN public.device_factory_registry r ON r.registered_device_id = d.id
-                WHERE d.device_code = :code
-                  AND r.device_uid = :code
+                WHERE d.device_code = :uid
+                  AND r.device_uid = :uid
                   AND d.provisioning_status IN ('assigned', 'provisioned')
                   AND d.last_seen_at IS NULL
                   AND d.activated_at IS NULL
                   AND NOT EXISTS (SELECT 1 FROM public.sensor_readings sr WHERE sr.device_id = d.id)
                   AND NOT EXISTS (SELECT 1 FROM public.device_health dh WHERE dh.device_id = d.id)
                 """)
-                .param("code", uid)
+                .param("uid", uid)
                 .query(UUID.class)
                 .optional()
                 .orElse(null);
@@ -281,7 +395,7 @@ public class DeviceProvisioningService {
                 SET status = 'assigned', hive_id = :hive, device_id = :device,
                     claimed_by = :uid, claimed_at = now(),
                     expires_at = now() + interval '24 hours'
-                WHERE id = :id AND status = 'discovered'
+                WHERE id = :id AND status = 'pin_verified'
                 """)
                 .param("hive", request.hiveId())
                 .param("device", deviceId)
@@ -291,7 +405,8 @@ public class DeviceProvisioningService {
 
         jdbc.sql("""
                 UPDATE public.device_factory_registry
-                SET status = 'assigned', registered_device_id = :device, registered_at = now()
+                SET status = 'assigned', registered_device_id = :device, registered_at = now(),
+                    pin_consumed_at = now(), updated_at = now()
                 WHERE device_uid = :uid AND status IN ('factory_new', 'discovered')
                 """)
                 .param("device", deviceId)
@@ -337,17 +452,28 @@ public class DeviceProvisioningService {
                 jdbc.sql("UPDATE public.device_claim_sessions SET status = 'expired' WHERE id = :id")
                         .param("id", session.get("id")).update();
                 return new StatusResponse("expired", uid, null,
-                        instant(session.get("expires_at")), "Activation code expired. Restart the sensor setup.");
+                        instant(session.get("expires_at")), "Setup window expired. Restart the sensor setup.");
             }
             return new StatusResponse("discovered", uid, null,
                     instant(session.get("expires_at")), "Waiting for the farmer to connect this sensor.");
+        }
+        if ("pin_verified".equals(status)) {
+            if (Boolean.TRUE.equals(session.get("session_expired"))) {
+                jdbc.sql("UPDATE public.device_claim_sessions SET status = 'expired' WHERE id = :id")
+                        .param("id", session.get("id")).update();
+                return new StatusResponse("expired", uid, null,
+                        instant(session.get("expires_at")), "Setup window expired. Restart the sensor setup.");
+            }
+            return new StatusResponse("pin_verified", uid, null,
+                    instant(session.get("pin_verification_expires_at")),
+                    "PIN verified. Waiting for hive assignment.");
         }
         if ("revoked".equals(status) || "failed".equals(status)) {
             throw error(HttpStatus.FORBIDDEN, "Device provisioning is no longer available");
         }
         if ("expired".equals(status)) {
             return new StatusResponse("expired", uid, null,
-                    instant(session.get("expires_at")), "Activation code expired. Restart the sensor setup.");
+                    instant(session.get("expires_at")), "Setup window expired. Restart the sensor setup.");
         }
         if ("active".equals(status)) {
             return new StatusResponse("active", uid, null, null, "Sensor is active.");
@@ -507,6 +633,9 @@ public class DeviceProvisioningService {
                 SET status = 'factory_new',
                     registered_device_id = NULL,
                     registered_at = NULL,
+                    pin_consumed_at = NULL,
+                    pin_failed_attempts = 0,
+                    pin_locked_until = NULL,
                     updated_at = now()
                 WHERE registered_device_id = :id
                 """).param("id", deviceId).update();
@@ -650,14 +779,15 @@ public class DeviceProvisioningService {
                 UPDATE public.device_claim_sessions
                 SET status = 'expired', setup_token_hash = NULL, updated_at = now()
                 WHERE device_uid = :uid
-                  AND status IN ('discovered', 'claimed', 'assigned', 'provisioned')
+                  AND status IN ('discovered', 'pin_verified', 'claimed', 'assigned', 'provisioned')
                 """)
                 .param("uid", deviceUid)
                 .update();
 
         jdbc.sql("""
                 UPDATE public.device_factory_registry
-                SET status = 'factory_new', updated_at = now()
+                SET status = 'factory_new', pin_consumed_at = NULL,
+                    pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = now()
                 WHERE device_uid = :uid AND status IN ('assigned', 'provisioned', 'discovered')
                 """)
                 .param("uid", deviceUid)
@@ -665,10 +795,21 @@ public class DeviceProvisioningService {
     }
 
     private void expireStaleSessions() {
+        // A short-lived PIN verification can lapse while the discovery session is still valid.
+        jdbc.sql("""
+                UPDATE public.device_claim_sessions
+                SET status = 'discovered', pin_verified_at = NULL, pin_verified_by = NULL,
+                    pin_verification_expires_at = NULL, updated_at = now()
+                WHERE status = 'pin_verified'
+                  AND pin_verification_expires_at IS NOT NULL
+                  AND pin_verification_expires_at <= now()
+                  AND expires_at > now()
+                """)
+                .update();
         jdbc.sql("""
                 UPDATE public.device_claim_sessions
                 SET status = 'expired'
-                WHERE status IN ('discovered', 'assigned') AND expires_at <= now()
+                WHERE status IN ('discovered', 'pin_verified', 'assigned') AND expires_at <= now()
                 """)
                 .update();
     }

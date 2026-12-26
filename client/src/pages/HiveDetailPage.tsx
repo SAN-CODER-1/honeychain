@@ -257,8 +257,8 @@ function AdvisoryObservationsCard({
 export default function HiveDetailPage() {
   const { hiveId } = useParams<{ hiveId: string }>()
   const navigate = useNavigate()
-  const { data: hive, loading: hiveLoading, error: hiveError } = useHive(hiveId)
-  const { data: reading, loading: readingLoading, error: readingError, reload: reloadReading } = useLatestReading(hiveId)
+  const { data: hive, loading: hiveLoading, error: hiveError } = useHive(hiveId, { refreshMs: 10_000 })
+  const { data: reading, loading: readingLoading, error: readingError, reload: reloadReading } = useLatestReading(hiveId, { refreshMs: 10_000 })
   const { data: weightState, reload: reloadWeight } = useHiveWeight(hiveId)
   const [recalWeight, setRecalWeight] = useState('')
   const [recalReason, setRecalReason] = useState('')
@@ -416,7 +416,7 @@ export default function HiveDetailPage() {
             <div className="text-xs text-gray-400">Device connection (server-observed)</div>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${!hive.device_id ? 'bg-gray-100 text-gray-600' : hive.device_status === 'connected' ? 'bg-sage-100 text-sage-700' : hive.device_status === 'awaiting_first_communication' ? 'bg-amber-100 text-amber-700' : hive.device_status === 'provisioning' ? 'bg-sky-100 text-sky-700' : hive.device_status === 'stale' ? 'bg-amber-100 text-amber-700' : hive.device_status === 'revoked' ? 'bg-red-100 text-red-700' : 'bg-gray-100 text-gray-700'}`}>
-                {!hive.device_id ? 'No sensor connected' : hive.device_status === 'connected' ? 'Connected' : hive.device_status === 'awaiting_first_communication' ? 'Awaiting first communication' : hive.device_status === 'provisioning' ? 'Provisioning / waiting for claim' : hive.device_status === 'stale' ? 'Connected (no recent data)' : hive.device_status === 'disconnected' ? 'Disconnected' : hive.device_status === 'revoked' ? 'Revoked' : 'Unknown'}
+                {!hive.device_id ? 'No sensor connected' : hive.device_status === 'connected' ? 'Connected' : hive.device_status === 'awaiting_first_communication' ? 'Awaiting first communication' : hive.device_status === 'provisioning' ? 'Provisioning / waiting for sensor to connect' : hive.device_status === 'stale' ? 'Connected (no recent data)' : hive.device_status === 'disconnected' ? 'Disconnected' : hive.device_status === 'revoked' ? 'Revoked' : 'Unknown'}
               </span>
               {hive.last_seen_at && <span className="text-xs text-gray-400">Last seen: {timeAgo(hive.last_seen_at)}</span>}
             </div>
@@ -424,7 +424,7 @@ export default function HiveDetailPage() {
               <p>Last seen: {hive.last_seen_at ? `${timeAgo(hive.last_seen_at)} (${formatDateTime(hive.last_seen_at)})` : 'Never'}</p>
               <p>Last telemetry: {hive.last_telemetry_at ? `${timeAgo(hive.last_telemetry_at)} (${formatDateTime(hive.last_telemetry_at)})` : 'Never'}</p>
               <p>Last heartbeat: {hive.last_heartbeat_at ? `${timeAgo(hive.last_heartbeat_at)} (${formatDateTime(hive.last_heartbeat_at)})` : 'Never'}</p>
-              <p>Provisioning: {hive.device_status === 'provisioning' ? 'Waiting for claim' : hive.device_status === 'awaiting_first_communication' ? 'Claimed/token issued, waiting for first device contact' : hive.device_status === 'connected' ? 'Provisioned' : hive.device_id ? 'Provisioned/registered' : 'Not registered'}</p>
+              <p>Provisioning: {hive.device_status === 'provisioning' ? 'Assigned, waiting for sensor to collect its token' : hive.device_status === 'awaiting_first_communication' ? 'Claimed/token issued, waiting for first device contact' : hive.device_status === 'connected' ? 'Provisioned' : hive.device_id ? 'Provisioned/registered' : 'Not registered'}</p>
             </div>
             {currentReading && <p className="mt-2 text-xs text-gray-400">Last reading: {timeAgo(currentReading.recorded_at)} | {formatDateTime(currentReading.recorded_at)} | {readingSourceLabel(currentReading.source)}{hive.is_sample ? ' | Sample data' : ''}</p>}
             {!currentReading && hive.device_status === 'awaiting_first_communication' && <p className="mt-2 text-xs text-amber-700">Device was claimed but has not sent an authenticated heartbeat/telemetry yet. Keep ESP32 powered on and online.</p>}
