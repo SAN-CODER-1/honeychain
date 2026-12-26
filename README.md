@@ -188,6 +188,29 @@ Required GitHub Secrets:
 - `DB_URL`, `DB_USER`, `DB_PASSWORD`, `SUPABASE_URL`
 - `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`
 
+## In-dashboard ESP32 device simulator (local development)
+
+In local development the dashboard includes **Monitoring → Device Simulator**
+(`/device-simulator`), a browser replacement for running the device-side Postman
+requests by hand.
+
+1. Start the backend with `server/run-local.ps1` (sets `DEVICE_SIMULATOR_ENABLED=true` for that
+   process only) and the frontend with `npm run dev`.
+2. Open **Device Simulator**, click **Generate simulated device**, then **Bootstrap device**.
+3. On the real **Hives** page, enter the physical PIN and assign the discovered sensor to an owned
+   hive. The simulator's status poll captures the one-time device token and clears the setup token.
+4. Send a heartbeat, health snapshot, and reading (or enable the 3s / 30s loops). The assigned hive
+   detail and dashboard update from real API data.
+
+The simulator calls the same provisioning and ingest endpoints as the ESP32. Its request log
+redacts tokens, secrets, and the PIN. The helper endpoint
+`POST /api/dev/simulator/factory-devices` requires an authenticated dashboard user and only exists
+when `honeychain.device-simulator.enabled=true`; otherwise it returns `404`. Never enable it in
+production. The page and sidebar entry are hidden from production builds unless
+`VITE_ENABLE_DEVICE_SIMULATOR=true` is explicitly set.
+
+The Postman collections in `diagram and doc/` remain available for manual/device testing.
+
 ## Harvest goal simulation
 
 The interactive teaching simulation is deliberately **not** part of this React app. It lives in
