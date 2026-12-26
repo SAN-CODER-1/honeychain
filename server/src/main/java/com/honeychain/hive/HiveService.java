@@ -103,6 +103,9 @@ public class HiveService {
                        s.last_door_open AS door_open
                 FROM public.sensor_10min_aggregates s
                 WHERE s.hive_id = h.id
+                  AND s.window_start >= COALESCE(
+                      (SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id),
+                      s.window_start)
                 ORDER BY s.window_start DESC
                 LIMIT 1
             ) agg ON TRUE
@@ -174,6 +177,9 @@ public class HiveService {
                        s.last_door_open AS door_open
                 FROM public.sensor_10min_aggregates s
                 WHERE s.hive_id = h.id
+                  AND s.window_start >= COALESCE(
+                      (SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id),
+                      s.window_start)
                 ORDER BY s.window_start DESC
                 LIMIT 1
             ) agg ON TRUE
@@ -210,6 +216,9 @@ public class HiveService {
             JOIN public.apiaries a ON a.id = h.apiary_id
             WHERE h.id = CAST(:id AS uuid)
               AND a.created_by = CAST(:uid AS uuid)
+              AND s.window_start >= COALESCE(
+                  (SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id),
+                  s.window_start)
             ORDER BY s.window_start DESC
             LIMIT 1
             """;
@@ -285,6 +294,20 @@ public class HiveService {
             JOIN public.apiaries a ON a.id = h.apiary_id
             WHERE h.id = CAST(:id AS uuid)
               AND a.created_by = CAST(:uid AS uuid)
+              AND r.recorded_at BETWEEN CAST(:from AS timestamptz) AND CAST(:to AS timestamptz)
+            ORDER BY r.recorded_at
+            LIMIT :limit
+            """;
+
+    public static final String TELEMETRY_RAW_AFTER_SQL = """
+            SELECT r.recorded_at, r.temperature, r.humidity, r.weight_kg AS weight,
+                   r.door_open, 1 AS sample_count, 'raw' AS source
+            FROM public.sensor_readings r
+            JOIN public.hives h ON h.id = r.hive_id
+            JOIN public.apiaries a ON a.id = h.apiary_id
+            WHERE h.id = CAST(:id AS uuid)
+              AND a.created_by = CAST(:uid AS uuid)
+              AND r.recorded_at > CAST(:after AS timestamptz)
               AND r.recorded_at BETWEEN CAST(:from AS timestamptz) AND CAST(:to AS timestamptz)
             ORDER BY r.recorded_at
             LIMIT :limit
@@ -550,9 +573,26 @@ public class HiveService {
                             .param("limit", effectiveLimit + 1)
                             .query(TELEMETRY_MAPPER).list();
                     if (!aggregates.isEmpty()) {
-                        return telemetryResult(id, aggregates, effectiveLimit);
+                        // Aggregates are authoritative for their windows; raw readings newer than
+                        // the latest aggregate (not yet aggregated) must still appear in the chart.
+                        if (aggregates.size() > effectiveLimit) {
+                            return telemetryResult(id, aggregates, effectiveLimit);
+                        }
+                        TelemetryPoint latestAggregate = aggregates.get(aggregates.size() - 1);
+                        List<TelemetryPoint> tail = jdbc.sql(TELEMETRY_RAW_AFTER_SQL)
+                                .param("id", id).param("uid", uid)
+                                .param("after", utc(latestAggregate.recordedAt()))
+                                .param("from", utc(from)).param("to", utc(to))
+                                .param("limit", effectiveLimit + 1 - aggregates.size())
+                                .query(TELEMETRY_MAPPER).list();
+                        if (tail.isEmpty()) {
+                            return new Telemetry(id, List.copyOf(aggregates), false);
+                        }
+                        List<TelemetryPoint> combined = new java.util.ArrayList<>(aggregates);
+                        combined.addAll(tail);
+                        return telemetryResult(id, combined, effectiveLimit);
                     }
-                    // Only fall back when the range has no aggregate buckets at all.
+                    // Fall back to raw only when the range has no aggregate buckets at all.
                     List<TelemetryPoint> raw = jdbc.sql(TELEMETRY_RAW_SQL)
                             .param("id", id).param("uid", uid)
                             .param("from", utc(from)).param("to", utc(to))

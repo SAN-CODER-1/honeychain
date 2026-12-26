@@ -154,6 +154,21 @@ class HiveServiceTest {
     }
 
     @Test
+    void staleAggregatesCannotMaskNewerRawReadings() {
+        assertThat(HiveService.LATEST_AGGREGATE_SQL)
+                .contains("s.window_start >= COALESCE(")
+                .contains("SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id");
+        for (String sql : new String[]{HiveService.LIST_HIVES_SQL, HiveService.HIVE_BY_ID_SQL}) {
+            assertThat(sql)
+                    .contains("s.window_start >= COALESCE(")
+                    .contains("SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id");
+        }
+        assertThat(HiveService.TELEMETRY_RAW_AFTER_SQL)
+                .contains("r.recorded_at > CAST(:after AS timestamptz)")
+                .contains(OWNER_FILTER);
+    }
+
+    @Test
     void telemetryFallsBackToRawAndQueriesOneExtraRowForTruncation() {
         aggregateEmpty = true;
         Telemetry telemetry = service.telemetry(hiveId, uid,

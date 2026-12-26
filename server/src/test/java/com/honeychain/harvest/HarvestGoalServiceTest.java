@@ -53,7 +53,10 @@ class HarvestGoalServiceTest {
     void everyGoalQueryIsScopedToTheOwningApiary() {
         assertThat(HarvestGoalService.OWNED_HIVE_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.ACTIVE_GOAL_SQL).contains(HarvestGoalService.OWNER_FILTER);
-        assertThat(HarvestGoalService.AGGREGATE_WEIGHT_SQL).contains(HarvestGoalService.OWNER_FILTER);
+        assertThat(HarvestGoalService.AGGREGATE_WEIGHT_SQL)
+                .contains(HarvestGoalService.OWNER_FILTER)
+                .contains("SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id")
+                .contains("max(s2.window_start) - interval '30 minutes'");
         assertThat(HarvestGoalService.RAW_WEIGHT_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.ACTIVE_SESSION_SQL).contains(HarvestGoalService.OWNER_FILTER);
         assertThat(HarvestGoalService.DEVICE_SQL).contains(HarvestGoalService.OWNER_FILTER);

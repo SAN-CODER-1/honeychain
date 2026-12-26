@@ -426,7 +426,7 @@ export default function HiveDetailPage() {
               <p>Last heartbeat: {hive.last_heartbeat_at ? `${timeAgo(hive.last_heartbeat_at)} (${formatDateTime(hive.last_heartbeat_at)})` : 'Never'}</p>
               <p>Provisioning: {hive.device_status === 'provisioning' ? 'Assigned, waiting for sensor to collect its token' : hive.device_status === 'awaiting_first_communication' ? 'Claimed/token issued, waiting for first device contact' : hive.device_status === 'connected' ? 'Provisioned' : hive.device_id ? 'Provisioned/registered' : 'Not registered'}</p>
             </div>
-            {currentReading && <p className="mt-2 text-xs text-gray-400">Last reading: {timeAgo(currentReading.recorded_at)} | {formatDateTime(currentReading.recorded_at)} | {readingSourceLabel(currentReading.source)}{hive.is_sample ? ' | Sample data' : ''}</p>}
+            {currentReading && <p className="mt-2 text-xs text-gray-400">Last reading: {timeAgo(currentReading.recorded_at)} | {formatDateTime(currentReading.recorded_at)} | {readingSourceLabel(currentReading.source)}{hive.is_sample && currentReading.source !== 'raw' ? ' | Sample data' : ''}</p>}
             {!currentReading && hive.device_status === 'awaiting_first_communication' && <p className="mt-2 text-xs text-amber-700">Device was claimed but has not sent an authenticated heartbeat/telemetry yet. Keep ESP32 powered on and online.</p>}
             {hive.device_status === 'disconnected' && <p className="mt-2 text-xs text-red-600">No recent server communication. Check ESP32 power, Wi-Fi, backend reachability, or device token.</p>}
             {deviceMessage && <p className="mt-2 text-xs text-sage-700">{deviceMessage}</p>}

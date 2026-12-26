@@ -71,6 +71,14 @@ public class HarvestGoalService {
                 WHERE s.hive_id = CAST(:id AS uuid)
                   AND s.weight_avg_kg IS NOT NULL
                   AND a.created_by = CAST(:uid AS uuid)
+                  AND s.window_start >= COALESCE(
+                      (SELECT max(r.recorded_at) FROM public.sensor_readings r WHERE r.hive_id = h.id),
+                      s.window_start)
+                  AND s.window_start >= (
+                      SELECT max(s2.window_start) - interval '30 minutes'
+                      FROM public.sensor_10min_aggregates s2
+                      WHERE s2.hive_id = CAST(:id AS uuid)
+                        AND s2.weight_avg_kg IS NOT NULL)
                 ORDER BY s.window_start DESC
                 LIMIT 3
             ) w
