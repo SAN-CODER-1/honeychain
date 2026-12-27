@@ -107,11 +107,15 @@ export default function HarvestGoalCard({ hive, compact = false, refreshToken = 
   }
 
   const handleStart = async () => {
+    setBusy(true)
+    setActionError(null)
     try {
       const result = await startHarvestFromGoal(hive.id)
       navigate(`/harvest-sessions/${result.session_id}`)
     } catch (err) {
       setActionError(apiClient.errorMessage(err))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -227,9 +231,15 @@ export default function HarvestGoalCard({ hive, compact = false, refreshToken = 
       )}
 
       <div className="flex flex-wrap items-center gap-2 mt-4">
-        <Button size="sm" onClick={() => void handleStart()} disabled={busy || !canStart}>
-          <Play size={14} /> Start harvest
-        </Button>
+        {goal?.active_session_id ? (
+          <Button size="sm" onClick={() => navigate(`/harvest-sessions/${goal.active_session_id}`)}>
+            <Play size={14} /> Continue harvest session
+          </Button>
+        ) : (
+          <Button size="sm" onClick={() => void handleStart()} disabled={busy || !canStart}>
+            <Play size={14} /> Start harvest
+          </Button>
+        )}
         <Button size="sm" variant="secondary" onClick={openEditor} disabled={busy} aria-expanded={editing}>
           <Pencil size={14} /> Edit harvest goal
         </Button>

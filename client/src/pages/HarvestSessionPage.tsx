@@ -142,7 +142,7 @@ export default function HarvestSessionPage() {
               <Input
                 type="number"
                 min="0"
-                step="0.1"
+                step="any"
                 value={finalWeight}
                 onChange={event => setFinalWeight(event.target.value)}
                 placeholder="e.g. 25.0"
@@ -180,7 +180,7 @@ export default function HarvestSessionPage() {
               <Input
                 type="number"
                 min="0.001"
-                step="0.1"
+                step="any"
                 value={quantity || (session.estimated_harvest_kg ? String(session.estimated_harvest_kg) : '')}
                 onChange={event => setQuantity(event.target.value)}
                 aria-label="Actual honey collected in kilograms"
