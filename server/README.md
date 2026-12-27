@@ -92,6 +92,7 @@ WHERE device_code = 'ESP32-001';
 | GET  | /api/hives/{id}/telemetry?from=&to=&limit= | Bearer JWT | 10-min aggregates, raw fallback; ISO instants, default limit 1008, max 4320 |
 | GET  | /api/hives/{id}/openings?limit=50 | Bearer JWT | hive opening history |
 | GET  | /api/hives/{id}/latest | Bearer JWT | compatibility alias: latest reading + 24h aggregates |
+| GET  | /api/notifications | Bearer JWT | ownership-scoped feed derived from hive health, device connectivity, batch proof status, and persisted harvest-goal threshold events (sample records excluded) |
 
 Test:
 ```bash

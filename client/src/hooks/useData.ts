@@ -70,6 +70,10 @@ function refetchActive(query: { refetch: () => Promise<unknown> }): void {
   void query.refetch()
 }
 
+function invalidateNotifications(): void {
+  void queryClient.invalidateQueries({ queryKey: queryKeys.notifications() })
+}
+
 function toUiHive(dto: HiveDto): Hive {
   return {
     id: dto.id,
@@ -229,6 +233,7 @@ export function recalibrateHiveWeight(hiveId: string, weightKg: number, reason?:
     { weight_kg: weightKg, reason: reason ?? null },
   ).then(result => {
     void invalidateHive(hiveId)
+    invalidateNotifications()
     return result
   })
 }
@@ -349,6 +354,7 @@ export function createHive(body: CreateHiveRequest): Promise<HiveDto> {
   return apiClient.post<HiveDto>('/api/hives', body).then(result => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
     void queryClient.invalidateQueries({ queryKey: queryKeys.apiaries() })
+    invalidateNotifications()
     return result
   })
 }
@@ -416,6 +422,7 @@ export function createBlockchainRecord(batchId: string) {
   ).then(result => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.batch(batchId) })
     void queryClient.invalidateQueries({ queryKey: queryKeys.batches() })
+    invalidateNotifications()
     return result
   })
 }
@@ -514,6 +521,7 @@ export function saveHarvestGoal(hiveId: string, body: HarvestGoalUpsertRequest) 
     .then(result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.harvestGoal(hiveId) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.hive(hiveId) })
+      invalidateNotifications()
       return result
     })
 }
@@ -524,6 +532,7 @@ export function resetHarvestBaseline(hiveId: string, body: HarvestBaselineResetR
     .then(result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.harvestGoal(hiveId) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.hive(hiveId) })
+      invalidateNotifications()
       return result
     })
 }
@@ -533,6 +542,7 @@ export function startHarvestFromGoal(hiveId: string) {
     `/api/hives/${encodeURIComponent(hiveId)}/harvest-goal/start-harvest`, {})
     .then(result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      invalidateNotifications()
       return result
     })
 }
@@ -581,6 +591,7 @@ export function confirmHarvestSession(
       void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.batches() })
       void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      invalidateNotifications()
       return result
     })
 }
@@ -591,6 +602,7 @@ export function rejectHarvestSession(sessionId: string, reason: string) {
     .then(result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      invalidateNotifications()
       return result
     })
 }
@@ -601,6 +613,7 @@ export function cancelHarvestSession(sessionId: string, reason: string) {
     .then(result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.harvestSession(sessionId) })
       void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      invalidateNotifications()
       return result
     })
 }

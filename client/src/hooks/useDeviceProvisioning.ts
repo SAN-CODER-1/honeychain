@@ -57,6 +57,7 @@ export function claimDevice(request: ClaimDeviceRequest): Promise<ClaimDeviceRes
     .then(result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.discoveredDevices() })
       void queryClient.invalidateQueries({ queryKey: queryKeys.hives() })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications() })
       return result
     })
 }

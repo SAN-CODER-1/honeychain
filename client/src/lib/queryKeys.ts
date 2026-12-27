@@ -27,4 +27,5 @@ export const queryKeys = {
   deviceHistory: (deviceId: string | undefined) =>
     ['devices', deviceId, 'history'] as const,
   profile: () => ['me'] as const,
+  notifications: () => ['notifications'] as const,
 } as const

@@ -19,8 +19,9 @@ describe('queryKeys', () => {
     expect(queryKeys.batch('batch-1').slice(0, 1)).toEqual(['batches'])
   })
 
-  it('keeps public verification and profile keys separate', () => {
+  it('keeps public verification, profile, and notification keys separate', () => {
     expect(queryKeys.publicVerification('HNY-1')).toEqual(['public-verify', 'HNY-1'])
     expect(queryKeys.profile()).toEqual(['me'])
+    expect(queryKeys.notifications()).toEqual(['notifications'])
   })
 })

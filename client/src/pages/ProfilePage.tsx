@@ -4,12 +4,14 @@ import {
   Badge, Button, Card, CardHeader, CardTitle, EmptyState, ErrorBanner,
   Input, PageHeader, Skeleton,
 } from '@/components/ui'
+import { useToast } from '@/components/notifications/toast-context'
 import { errorMessage } from '@/lib/apiClient'
 import { formatDateTime } from '@/lib/utils'
 import { updateProfile, useProfile } from '@/hooks/useProfile'
 import type { ProfileUpdate, UserProfile } from '@/types/profile'
 
 function ProfileForm({ initialProfile }: { initialProfile: UserProfile }) {
+  const toast = useToast()
   const [profile, setProfile] = useState(initialProfile)
   const [form, setForm] = useState(() => ({
     full_name: initialProfile.full_name ?? '',
@@ -56,8 +58,11 @@ function ProfileForm({ initialProfile }: { initialProfile: UserProfile }) {
         avatar_url: updated.avatar_url ?? '',
       })
       setSaved(true)
+      toast.success('Profile saved', 'Your contact details were updated.')
     } catch (err) {
-      setSaveError(errorMessage(err))
+      const message = errorMessage(err)
+      setSaveError(message)
+      toast.error('Unable to save profile', message)
     } finally {
       setSaving(false)
     }

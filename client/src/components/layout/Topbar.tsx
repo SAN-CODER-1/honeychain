@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Search, Bell, ChevronDown, UserRound, LogOut } from 'lucide-react'
+import { Search, ChevronDown, UserRound, LogOut } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useApiary } from '@/contexts/ApiaryContext'
-import { useApiaries, useBatches, useHives } from '@/hooks/useData'
+import { useApiaries, useHives } from '@/hooks/useData'
 import { useProfile } from '@/hooks/useProfile'
+import { NotificationCenter } from '@/components/notifications/NotificationCenter'
 import { MobileSidebar } from './Sidebar'
 
 function GlobalSearch() {
@@ -100,105 +101,6 @@ function ApiarySelector() {
   )
 }
 
-function NotificationBell() {
-  const navigate = useNavigate()
-  const { data: hives } = useHives()
-  const { data: batches } = useBatches()
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    function handler(event: MouseEvent) {
-      if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [])
-
-  const notices: Array<{ id: string; title: string; detail: string; to: string; tone: string }> = []
-  hives.forEach(hive => {
-    if (hive.status === 'critical' || hive.status === 'warning') {
-      notices.push({
-        id: `hive-status-${hive.id}`,
-        title: `${hive.hive_code} needs attention`,
-        detail: `Hive status is ${hive.status}.`,
-        to: `/hives/${hive.id}`,
-        tone: hive.status === 'critical' ? 'bg-red-50 border-red-200 text-red-700' : 'bg-amber-50 border-amber-200 text-amber-700',
-      })
-    }
-    if (hive.device_id && (hive.device_status === 'disconnected' || hive.device_status === 'stale' || hive.device_status === 'awaiting_first_communication')) {
-      notices.push({
-        id: `hive-device-${hive.id}`,
-        title: `${hive.hive_code} sensor`,
-        detail: hive.device_status === 'awaiting_first_communication'
-          ? 'Device claimed but has not sent data yet.'
-          : 'No recent sensor communication.',
-        to: `/hives/${hive.id}`,
-        tone: 'bg-amber-50 border-amber-200 text-amber-700',
-      })
-    }
-  })
-  batches.forEach(batch => {
-    const status = (batch.blockchain_status ?? '').toLowerCase()
-    if (status === 'pending' || status === 'submitted') {
-      notices.push({
-        id: `batch-${batch.id}`,
-        title: `${batch.batch_code} verification pending`,
-        detail: 'Blockchain anchoring is not confirmed for this batch.',
-        to: `/batches/${batch.id}`,
-        tone: 'bg-sky-50 border-sky-200 text-sky-700',
-      })
-    }
-  })
-
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen(value => !value)}
-        aria-label={notices.length > 0 ? `Notifications (${notices.length})` : 'Notifications'}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className="relative p-2 rounded-xl hover:bg-gray-100 text-gray-500 transition-colors focus:outline-none focus:ring-2 focus:ring-honey-400"
-      >
-        <Bell size={18} />
-        {notices.length > 0 && (
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full" aria-hidden="true" />
-        )}
-      </button>
-
-      {open && (
-        <div role="menu" aria-label="Notifications" className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-card-hover border border-gray-100 overflow-hidden z-50">
-          <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
-            <p className="font-semibold text-sm text-gray-900">Notifications</p>
-            <span className="text-xs text-gray-400">{notices.length}</span>
-          </div>
-          {notices.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-gray-500 text-center">No active alerts.</p>
-          ) : (
-            <div className="max-h-96 overflow-y-auto divide-y divide-gray-50">
-              {notices.slice(0, 10).map(notice => (
-                <button
-                  key={notice.id}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => { setOpen(false); navigate(notice.to) }}
-                  className="w-full text-left px-4 py-3 hover:bg-honey-50 transition-colors"
-                >
-                  <span className={`inline-block rounded-lg border px-2 py-1 text-xs font-semibold ${notice.tone}`}>
-                    {notice.title}
-                  </span>
-                  <p className="mt-1 text-xs text-gray-500">{notice.detail}</p>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
 function UserMenu() {
   const { session, signOut } = useAuth()
   const { data: profile } = useProfile()
@@ -280,7 +182,7 @@ export function Topbar() {
       </div>
       <div className="flex items-center gap-2">
         <ApiarySelector />
-        <NotificationBell />
+        <NotificationCenter />
         <UserMenu />
       </div>
     </header>

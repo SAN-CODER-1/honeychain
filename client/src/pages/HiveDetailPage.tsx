@@ -23,6 +23,7 @@ import {
 } from '@/lib/utils'
 import type { SensorReading } from '@/lib/supabase'
 import * as apiClient from '@/lib/apiClient'
+import { useToast } from '@/components/notifications/toast-context'
 import HarvestGoalCard from '@/components/harvest/HarvestGoalCard'
 
 const TIME_FILTERS = [
@@ -257,6 +258,7 @@ function AdvisoryObservationsCard({
 export default function HiveDetailPage() {
   const { hiveId } = useParams<{ hiveId: string }>()
   const navigate = useNavigate()
+  const toast = useToast()
   const { data: hive, loading: hiveLoading, error: hiveError } = useHive(hiveId, { refreshMs: 10_000 })
   const { data: reading, loading: readingLoading, error: readingError, reload: reloadReading } = useLatestReading(hiveId, { refreshMs: 10_000 })
   const { data: weightState, reload: reloadWeight } = useHiveWeight(hiveId)
@@ -440,9 +442,12 @@ export default function HiveDetailPage() {
               try {
                 await apiClient.del(`/api/devices/${encodeURIComponent(hive.device_id!)}`);
                 setDeviceMessage('Sensor removed. You can provision the device again.');
+                toast.success('Sensor removed', 'Device access was revoked. You can provision it again later.');
                 window.setTimeout(() => window.location.assign('/hives'), 600);
               } catch (err) {
-                setDeviceError(apiClient.errorMessage(err));
+                const message = apiClient.errorMessage(err);
+                setDeviceError(message);
+                toast.error('Unable to remove sensor', message);
               } finally { setDeviceBusy(false); }
             }}>
               {deviceBusy ? 'Removing...' : 'Remove sensor'}
@@ -515,6 +520,7 @@ export default function HiveDetailPage() {
             try {
               await recalibrateHiveWeight(hive.id, Number(recalWeight), recalReason.trim() || undefined)
               setRecalNotice('Hive weight recalibrated.')
+              toast.success('Hive weight recalibrated', 'The latest weight and harvest goal progress were refreshed.')
               setRecalWeight('')
               setRecalReason('')
               // Drop any realtime sensor override so the recalibrated weight is shown immediately,
@@ -524,7 +530,9 @@ export default function HiveDetailPage() {
               reloadReading()
               setGoalRefreshToken(token => token + 1)
             } catch (err) {
-              setRecalError(apiClient.errorMessage(err))
+              const message = apiClient.errorMessage(err)
+              setRecalError(message)
+              toast.error('Unable to recalibrate weight', message)
             } finally {
               setRecalBusy(false)
             }

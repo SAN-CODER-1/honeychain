@@ -7,6 +7,7 @@ import {
   Card, Badge, Button, Input, Select, PageHeader, Skeleton, EmptyState,
   StatusDot, ErrorBanner, NoDataSourceLabel, SampleDataBadge,
 } from '@/components/ui'
+import { useToast } from '@/components/notifications/toast-context'
 import { formatTemp, formatHumidity, formatWeight, formatOrDash, timeAgo } from '@/lib/utils'
 import { errorMessage } from '@/lib/apiClient'
 import type { Hive } from '@/lib/supabase'
@@ -86,6 +87,7 @@ function DiscoveredSensorCard({
   hives: Hive[]
   onConnected: () => void
 }) {
+  const toast = useToast()
   const [pin, setPin] = useState('')
   const [hiveId, setHiveId] = useState('')
   const [pinVerified, setPinVerified] = useState(false)
@@ -107,9 +109,12 @@ function DiscoveredSensorCard({
       setPin('')
       setPinVerified(true)
       setMessage(result.message)
+      toast.success('Device PIN verified', result.message)
     } catch (err) {
+      const message = errorMessage(err)
       setPin('')
-      setFormError(errorMessage(err))
+      setFormError(message)
+      toast.error('PIN verification failed', message)
     } finally {
       setBusy(false)
     }
@@ -130,10 +135,13 @@ function DiscoveredSensorCard({
         hive_id: hiveId,
       })
       setMessage(result.message)
+      toast.success('Sensor connected', result.message)
       onConnected()
     } catch (err) {
-      setFormError(errorMessage(err))
-      if (errorMessage(err).toLowerCase().includes('pin')) {
+      const message = errorMessage(err)
+      setFormError(message)
+      toast.error('Unable to connect sensor', message)
+      if (message.toLowerCase().includes('pin')) {
         setPinVerified(false)
       }
     } finally {
@@ -233,6 +241,7 @@ function DiscoveredSensorCard({
 }
 
 function AddHiveDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const toast = useToast()
   const { data: apiaries, loading: apiariesLoading, error: apiariesError } = useApiaries()
   const [apiaryId, setApiaryId] = useState('')
   const [hiveCode, setHiveCode] = useState('')
@@ -284,10 +293,13 @@ function AddHiveDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
         notes: notes.trim() || null,
         max_capacity_kg: capacity,
       })
+      toast.success('Hive created', `${hiveCode.trim()} is ready for monitoring.`)
       onCreated()
       onClose()
     } catch (err) {
-      setFormError(errorMessage(err))
+      const message = errorMessage(err)
+      setFormError(message)
+      toast.error('Unable to create hive', message)
     } finally {
       setBusy(false)
     }

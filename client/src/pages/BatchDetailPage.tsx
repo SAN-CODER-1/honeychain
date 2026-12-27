@@ -11,6 +11,7 @@ import {
   Card, CardHeader, CardTitle, Badge, Skeleton, EmptyState,
   PageHeader, ErrorBanner, SampleDataBadge,
 } from '@/components/ui'
+import { useToast } from '@/components/notifications/toast-context'
 import { formatDate, formatDateTime, formatWeight, formatOrDash, generateBatchQR } from '@/lib/utils'
 import type {
   BatchBlockchainDto, BatchDetailDto, BatchEventDto, BatchHarvestDto, BatchQualityDto,
@@ -190,6 +191,7 @@ function BlockchainPanel({
   isSample: boolean
 }) {
   const blockchain: BatchBlockchainDto | null | undefined = batch.blockchain
+  const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -217,11 +219,19 @@ function BlockchainPanel({
     setNotice(null)
     try {
       const result = await createBlockchainRecord(batch.id)
-      setNotice(result.status === 'existing'
+      const message = result.status === 'existing'
         ? 'This snapshot is already queued or anchored. No duplicate job was created.'
-        : 'Snapshot fingerprinted and queued for anchoring.')
+        : 'Snapshot fingerprinted and queued for anchoring.'
+      setNotice(message)
+      if (result.status === 'existing') {
+        toast.info('Snapshot already queued', message)
+      } else {
+        toast.success('Blockchain proof queued', message)
+      }
     } catch (err) {
-      setActionError(errorMessage(err))
+      const message = errorMessage(err)
+      setActionError(message)
+      toast.error('Unable to queue blockchain proof', message)
     } finally {
       setBusy(false)
     }

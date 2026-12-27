@@ -5,6 +5,7 @@ import {
   Card, CardHeader, CardTitle, Badge, Button, Input, Skeleton,
   EmptyState, ErrorBanner, SampleDataBadge,
 } from '@/components/ui'
+import { useToast } from '@/components/notifications/toast-context'
 import {
   useHarvestGoal, saveHarvestGoal, resetHarvestBaseline, startHarvestFromGoal,
 } from '@/hooks/useData'
@@ -39,6 +40,7 @@ interface HarvestGoalCardProps {
 /** Live goal progress. All figures shown here are estimates until confirmed by the farmer. */
 export default function HarvestGoalCard({ hive, compact = false, refreshToken = 0 }: HarvestGoalCardProps) {
   const navigate = useNavigate()
+  const toast = useToast()
   const { data, loading, error, reload } = useHarvestGoal(hive.id, refreshToken)
   const [editing, setEditing] = useState(false)
   const [target, setTarget] = useState('10')
@@ -80,10 +82,13 @@ export default function HarvestGoalCard({ hive, compact = false, refreshToken = 
     try {
       await action()
       setNotice(message)
+      toast.success('Harvest goal updated', message)
       setEditing(false)
       reload()
     } catch (err) {
-      setActionError(apiClient.errorMessage(err))
+      const errorText = apiClient.errorMessage(err)
+      setActionError(errorText)
+      toast.error('Harvest goal update failed', errorText)
     } finally {
       setBusy(false)
     }
@@ -113,7 +118,9 @@ export default function HarvestGoalCard({ hive, compact = false, refreshToken = 
       const result = await startHarvestFromGoal(hive.id)
       navigate(`/harvest-sessions/${result.session_id}`)
     } catch (err) {
-      setActionError(apiClient.errorMessage(err))
+      const errorText = apiClient.errorMessage(err)
+      setActionError(errorText)
+      toast.error('Unable to start harvest', errorText)
     } finally {
       setBusy(false)
     }

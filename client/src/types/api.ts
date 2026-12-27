@@ -400,3 +400,20 @@ export interface HarvestConfirmationResponse {
   harvest_id: string
   batch_id: string
 }
+
+// ─── Dashboard notifications ──────────────────────────────────────────────────
+export type NotificationSeverity = 'critical' | 'warning' | 'success' | 'info'
+
+export interface NotificationItemDto {
+  id: string
+  type: string
+  severity: NotificationSeverity | string
+  title: string
+  message: string
+  action_url: string | null
+  created_at: string
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationItemDto[]
+}

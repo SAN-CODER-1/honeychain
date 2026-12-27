@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { Layout } from '@/components/layout/Layout'
 import { DEVICE_SIMULATOR_ENABLED } from '@/lib/deviceSimulatorApi'
 import { OfflineBanner } from '@/components/common/OfflineBanner'
+import { ToastProvider } from '@/components/notifications/ToastProvider'
 import { ApiaryProvider } from '@/contexts/ApiaryContext'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { Spinner } from '@/components/ui'
@@ -49,10 +50,11 @@ function ProtectedLayout() {
 function App() {
   return (
     <BrowserRouter>
-      <OfflineBanner />
-      <AuthProvider>
-        <ApiaryProvider>
-          <Routes>
+      <ToastProvider>
+        <OfflineBanner />
+        <AuthProvider>
+          <ApiaryProvider>
+            <Routes>
             <Route path="/signin" element={<SignInPage />} />
             <Route path="verify/:batchCode" element={<VerifyBatchPage />} />
             <Route element={<ProtectedLayout />}>
@@ -84,9 +86,10 @@ function App() {
               )}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
-          </Routes>
-        </ApiaryProvider>
-      </AuthProvider>
+            </Routes>
+          </ApiaryProvider>
+        </AuthProvider>
+      </ToastProvider>
     </BrowserRouter>
   )
 }

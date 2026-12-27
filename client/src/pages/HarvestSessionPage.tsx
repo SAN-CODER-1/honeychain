@@ -10,6 +10,7 @@ import {
   Card, CardHeader, CardTitle, Badge, Button, Input, Skeleton,
   EmptyState, ErrorBanner, PageHeader,
 } from '@/components/ui'
+import { useToast } from '@/components/notifications/toast-context'
 import { formatDateTime, formatOrDash, timeAgo } from '@/lib/utils'
 
 function kg(value: number | null | undefined): string {
@@ -19,6 +20,7 @@ function kg(value: number | null | undefined): string {
 export default function HarvestSessionPage() {
   const { sessionId } = useParams<{ sessionId: string }>()
   const navigate = useNavigate()
+  const toast = useToast()
   const { data, loading, error, reload } = useHarvestSession(sessionId)
   const [finalWeight, setFinalWeight] = useState('')
   const [quantity, setQuantity] = useState('')
@@ -38,7 +40,9 @@ export default function HarvestSessionPage() {
       onSuccess(await action())
       reload()
     } catch (err) {
-      setActionError(apiClient.errorMessage(err))
+      const message = apiClient.errorMessage(err)
+      setActionError(message)
+      toast.error('Harvest action failed', message)
     } finally {
       setBusy(false)
     }
@@ -158,7 +162,10 @@ export default function HarvestSessionPage() {
               disabled={busy || finalWeight.trim() === ''}
               onClick={() => void run(
                 () => submitHarvestFinalWeight(sessionId, Number(finalWeight)),
-                () => setActionError(null),
+                () => {
+                  setActionError(null)
+                  toast.success('Final weight recorded', 'The sensor-based harvest estimate has been updated.')
+                },
               )}
             >
               Calculate estimate
@@ -210,7 +217,10 @@ export default function HarvestSessionPage() {
                   quantityValue as number,
                   reason.trim() || null,
                 ),
-                value => setResult(value as { harvest_id: string; batch_id: string }),
+                value => {
+                  setResult(value as { harvest_id: string; batch_id: string })
+                  toast.success('Harvest confirmed', 'Exactly one harvest and one traceable honey batch were created.')
+                },
               )}
             >
               <CheckCircle size={14} /> Confirm harvest & create batch
@@ -220,7 +230,10 @@ export default function HarvestSessionPage() {
               disabled={busy}
               onClick={() => void run(
                 () => rejectHarvestSession(sessionId, reason.trim() || 'Farmer rejected the proposal'),
-                () => setNotice('Harvest proposal rejected.'),
+                () => {
+                  setNotice('Harvest proposal rejected.')
+                  toast.info('Harvest proposal rejected', 'No harvest or batch was created.')
+                },
               )}
             >
               <XCircle size={14} /> Reject
@@ -230,7 +243,10 @@ export default function HarvestSessionPage() {
               disabled={busy}
               onClick={() => void run(
                 () => cancelHarvestSession(sessionId, reason.trim() || 'Cancelled by farmer'),
-                () => setNotice('Harvest session cancelled.'),
+                () => {
+                  setNotice('Harvest session cancelled.')
+                  toast.info('Harvest session cancelled', 'No harvest or batch was created.')
+                },
               )}
             >
               <Ban size={14} /> Cancel session
