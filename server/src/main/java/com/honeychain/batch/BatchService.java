@@ -60,16 +60,15 @@ public class BatchService {
                 LIMIT 1
             ) qs ON TRUE
             LEFT JOIN LATERAL (
-                SELECT COALESCE(
-                    ba.status,
-                    CASE o.status
-                        WHEN 'pending' THEN 'pending'
-                        WHEN 'processing' THEN 'pending'
-                        WHEN 'submitted' THEN 'submitted'
+                SELECT CASE
+                    WHEN o.status IN ('pending', 'processing', 'submitted') THEN
+                        CASE o.status WHEN 'submitted' THEN 'submitted' ELSE 'pending' END
+                    WHEN ba.status IS NOT NULL THEN ba.status
+                    ELSE CASE o.status
                         WHEN 'failed' THEN 'failed'
                         WHEN 'completed' THEN 'verification_failed'
                     END
-                ) AS status
+                END AS status
                 FROM public.blockchain_records br
                 LEFT JOIN LATERAL (
                     SELECT a.status
@@ -114,16 +113,15 @@ public class BatchService {
                 LIMIT 1
             ) qs ON TRUE
             LEFT JOIN LATERAL (
-                SELECT COALESCE(
-                    ba.status,
-                    CASE o.status
-                        WHEN 'pending' THEN 'pending'
-                        WHEN 'processing' THEN 'pending'
-                        WHEN 'submitted' THEN 'submitted'
+                SELECT CASE
+                    WHEN o.status IN ('pending', 'processing', 'submitted') THEN
+                        CASE o.status WHEN 'submitted' THEN 'submitted' ELSE 'pending' END
+                    WHEN ba.status IS NOT NULL THEN ba.status
+                    ELSE CASE o.status
                         WHEN 'failed' THEN 'failed'
                         WHEN 'completed' THEN 'verification_failed'
                     END
-                ) AS status
+                END AS status
                 FROM public.blockchain_records br
                 LEFT JOIN LATERAL (
                     SELECT a.status

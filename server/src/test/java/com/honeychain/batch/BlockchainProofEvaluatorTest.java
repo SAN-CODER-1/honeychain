@@ -52,6 +52,30 @@ class BlockchainProofEvaluatorTest {
     }
 
     @Test
+    void failedAnchorDoesNotMaskRequeuedOutbox() {
+        var pending = BlockchainProofEvaluator.evaluate(
+                true, HASH, HASH, null, "failed", null, "Transaction reverted on-chain.", "pending", null);
+        assertThat(pending.status()).isEqualTo("pending");
+        assertThat(pending.verified()).isFalse();
+
+        var processing = BlockchainProofEvaluator.evaluate(
+                true, HASH, HASH, null, "failed", null, "Transaction reverted on-chain.", "processing", null);
+        assertThat(processing.status()).isEqualTo("pending");
+
+        var submitted = BlockchainProofEvaluator.evaluate(
+                true, HASH, HASH, null, "failed", null, "Transaction reverted on-chain.", "submitted", null);
+        assertThat(submitted.status()).isEqualTo("submitted");
+    }
+
+    @Test
+    void failedAnchorFallsBackToOutboxErrorWhenAnchorErrorIsBlank() {
+        var result = BlockchainProofEvaluator.evaluate(
+                true, HASH, HASH, null, "failed", null, " ", "failed", "rpc down");
+        assertThat(result.status()).isEqualTo("failed");
+        assertThat(result.reason()).isEqualTo("rpc down");
+    }
+
+    @Test
     void confirmedWithMatchingHashesAndVerifiedAtIsVerified() {
         var result = BlockchainProofEvaluator.evaluate(
                 true, HASH, HASH, HASH, "confirmed", Instant.parse("2026-12-27T10:00:00Z"), null, "completed", null);

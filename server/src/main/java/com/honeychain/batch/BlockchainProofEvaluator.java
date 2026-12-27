@@ -30,9 +30,10 @@ public final class BlockchainProofEvaluator {
         }
 
         String anchor = normalize(anchorStatus);
+        String outbox = normalize(outboxStatus);
         if (anchor != null) {
             return switch (anchor) {
-                case "failed" -> new ProofResult("failed", false, safeMessage(anchorError, "Anchoring failed."));
+                case "failed" -> evaluateFailedAnchor(anchorError, outbox, outboxError);
                 case "confirmed" -> evaluateConfirmed(
                         dataHash, storedSnapshotHash, currentSnapshotHash, anchorVerifiedAt);
                 case "submitted" -> new ProofResult("submitted", false,
@@ -42,10 +43,30 @@ public final class BlockchainProofEvaluator {
             };
         }
 
-        String outbox = normalize(outboxStatus);
         if (outbox == null) {
             return new ProofResult("not_anchored", false, null);
         }
+        return evaluateOutbox(outbox, outboxError);
+    }
+
+    /**
+     * A historical failed anchor must not mask a newly requeued retry. While the
+     * outbox is active again, report the retry state until the worker records a
+     * new anchor attempt.
+     */
+    private static ProofResult evaluateFailedAnchor(String anchorError, String outbox, String outboxError) {
+        if ("pending".equals(outbox) || "processing".equals(outbox)) {
+            return new ProofResult("pending", false, "Anchoring is queued.");
+        }
+        if ("submitted".equals(outbox)) {
+            return new ProofResult("submitted", false,
+                    "Transaction submitted; waiting for on-chain confirmation.");
+        }
+        String message = anchorError != null && !anchorError.isBlank() ? anchorError : outboxError;
+        return new ProofResult("failed", false, safeMessage(message, "Anchoring failed."));
+    }
+
+    private static ProofResult evaluateOutbox(String outbox, String outboxError) {
         return switch (outbox) {
             case "failed" -> new ProofResult("failed", false, safeMessage(outboxError, "Anchoring failed."));
             case "submitted" -> new ProofResult("submitted", false,
