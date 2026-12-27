@@ -12,6 +12,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -71,16 +72,21 @@ public class DeviceService {
     public Device create(CreateRequest req, UUID userId) {
         requireOwnedHive(req.hiveId(), userId);
         String status = normalizeStatus(req.status(), "inactive");
-        UUID id = jdbc.sql("""
-                INSERT INTO public.devices (device_code, hive_id, device_name, status)
-                VALUES (:code, :hiveId, :name, :status)
-                RETURNING id
-                """)
-                .param("code", req.deviceCode().trim())
-                .param("hiveId", req.hiveId())
-                .param("name", blankToNull(req.deviceName()))
-                .param("status", status)
-                .query(UUID.class).single();
+        UUID id;
+        try {
+            id = jdbc.sql("""
+                    INSERT INTO public.devices (device_code, hive_id, device_name, status)
+                    VALUES (:code, :hiveId, :name, :status)
+                    RETURNING id
+                    """)
+                    .param("code", req.deviceCode().trim())
+                    .param("hiveId", req.hiveId())
+                    .param("name", blankToNull(req.deviceName()))
+                    .param("status", status)
+                    .query(UUID.class).single();
+        } catch (DuplicateKeyException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Device code already exists");
+        }
         cache.bump(userId.toString());
         return get(id, userId);
     }

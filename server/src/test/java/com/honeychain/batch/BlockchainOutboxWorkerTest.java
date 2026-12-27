@@ -201,6 +201,16 @@ class BlockchainOutboxWorkerTest {
     }
 
     @Test
+    void stateChangingSqlIsGuardedAgainstStaleOutboxState() {
+        assertThat(BlockchainOutboxWorker.MARK_SUBMITTED_SQL)
+                .contains("status = 'processing'")
+                .contains("WHERE id IN (SELECT id FROM target)");
+        assertThat(BlockchainOutboxWorker.RETRY_SQL).contains("AND status = 'processing'");
+        assertThat(BlockchainOutboxWorker.MARK_CONFIRMED_SQL).contains("AND o.status = 'submitted'");
+        assertThat(BlockchainOutboxWorker.MARK_ANCHOR_FAILED_SQL).contains("AND o.status = 'submitted'");
+    }
+
+    @Test
     void confirmationsCalculationIsBounded() {
         submittedRows = List.of(submittedRow(false, false));
         gateway.receiptResult = new AnchorChainGateway.TxReceipt(true, true, 100L, "0xcontract");

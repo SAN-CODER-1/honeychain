@@ -73,7 +73,8 @@ public class DeviceProvisioningService {
         }
 
         Map<String, Object> registry = jdbc.sql("""
-                SELECT device_uid, activation_secret_hash, physical_pin_hash, model, status, registered_device_id
+                SELECT device_uid, activation_secret_hash, physical_pin_hash, model, status, registered_device_id,
+                       pin_consumed_at
                 FROM public.device_factory_registry
                 WHERE device_uid = :uid
                 """)
@@ -626,7 +627,7 @@ public class DeviceProvisioningService {
      */
     @Transactional
     public void removeDevice(UUID deviceId, UUID userId) {
-        requireOwnedDevice(deviceId, userId);
+        Map<String, Object> device = requireOwnedDevice(deviceId, userId);
         revokeOwnedDevice(deviceId);
         jdbc.sql("""
                 UPDATE public.device_factory_registry
@@ -641,10 +642,14 @@ public class DeviceProvisioningService {
                 """).param("id", deviceId).update();
         jdbc.sql("DELETE FROM public.device_claim_sessions WHERE device_id = :id")
                 .param("id", deviceId).update();
+        // Record the audit event while the device row still exists: device_events.device_id
+        // references devices(id), so inserting after DELETE would fail the foreign key and
+        // roll back the removal. ON DELETE SET NULL then clears the reference while keeping
+        // device_uid and the event message for history.
+        events.record(deviceId, (String) device.get("device_code"), null, "DEVICE_REMOVED", "dashboard", "warning",
+                "Device was removed from dashboard and credentials revoked.", java.util.Map.of("device_id", deviceId.toString()));
         jdbc.sql("DELETE FROM public.devices WHERE id = :id")
                 .param("id", deviceId).update();
-        events.record(deviceId, null, null, "DEVICE_REMOVED", "dashboard", "warning",
-                "Device was removed from dashboard and credentials revoked.", java.util.Map.of("device_id", deviceId.toString()));
         cache.bump(userId.toString());
     }
 

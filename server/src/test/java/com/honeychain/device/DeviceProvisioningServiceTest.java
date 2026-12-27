@@ -385,6 +385,42 @@ class DeviceProvisioningServiceTest {
     }
 
     @Test
+    void bootstrapClearsStalePinLockOnFactoryNewDevice() {
+        Map<String, Object> row = registryRow(UID, DeviceAuthService.sha256Hex(FACTORY_SECRET), PIN_HASH);
+        row.put("pin_consumed_at", Instant.now());
+        registryRows = List.of(row);
+        openSessionRows = List.of();
+
+        service.bootstrap(bootstrapRequest(FACTORY_SECRET));
+
+        assertThat(sqls).anyMatch(sql -> sql.contains("SET pin_consumed_at = NULL")
+                && sql.contains("device_factory_registry"));
+    }
+
+    @Test
+    void removeDeviceRecordsAuditEventBeforeDeletingDeviceRow() {
+        ownedDeviceRows = List.of(Map.of(
+                "id", DEVICE_ID, "provisioning_status", "active", "device_code", UID));
+        doAnswer(invocation -> {
+            sqls.add("EVENT_DEVICE_REMOVED");
+            return null;
+        }).when(events).record(any(), any(), any(), anyString(), anyString(), anyString(), anyString(), any());
+
+        service.removeDevice(DEVICE_ID, ownerId());
+
+        int eventIndex = sqls.indexOf("EVENT_DEVICE_REMOVED");
+        int deleteIndex = -1;
+        for (int i = 0; i < sqls.size(); i++) {
+            if (sqls.get(i).contains("DELETE FROM public.devices")) {
+                deleteIndex = i;
+                break;
+            }
+        }
+        assertThat(eventIndex).isGreaterThanOrEqualTo(0);
+        assertThat(deleteIndex).isGreaterThan(eventIndex);
+    }
+
+    @Test
     void rotateRequiresOwnership() {
         ownedDeviceRows = List.of();
 

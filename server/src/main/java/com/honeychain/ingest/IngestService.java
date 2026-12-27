@@ -51,7 +51,7 @@ public class IngestService {
     public void recordReading(ReadingRequest r, String token) {
         Device d = auth.authenticate(r.deviceCode(), token);
         enforceDeviceRateLimit(d);
-        Timestamp at = Timestamp.from(r.recordedAt() != null ? r.recordedAt() : Instant.now());
+        Timestamp at = validatedRecordedAt(r.recordedAt());
 
         BigDecimal maxCapacity = maxCapacityForHive(d.hiveId());
         try {
@@ -148,6 +148,22 @@ public class IngestService {
         }
     }
 
+    /**
+     * A device with a broken RTC must not be able to write timestamps far in the future,
+     * because those readings would permanently win "latest reading" queries even after
+     * the clock is corrected. Small positive skew is tolerated; past timestamps are
+     * accepted so buffered offline readings can still be uploaded.
+     */
+    static Timestamp validatedRecordedAt(Instant recordedAt) {
+        Instant value = recordedAt != null ? recordedAt : Instant.now();
+        if (value.isAfter(Instant.now().plusSeconds(300))) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
+                    "recorded_at cannot be more than 5 minutes in the future");
+        }
+        return Timestamp.from(value);
+    }
+
     private BigDecimal maxCapacityForHive(UUID hiveId) {
         return jdbc.sql("""
                 SELECT COALESCE(max_capacity_kg, 60) AS max_capacity_kg
@@ -164,7 +180,7 @@ public class IngestService {
     public void recordHealth(HealthRequest h, String token) {
         Device d = auth.authenticate(h.deviceCode(), token);
         enforceDeviceRateLimit(d);
-        Timestamp at = Timestamp.from(h.recordedAt() != null ? h.recordedAt() : Instant.now());
+        Timestamp at = validatedRecordedAt(h.recordedAt());
 
         jdbc.sql("""
                 INSERT INTO public.device_health
@@ -267,6 +283,21 @@ public class IngestService {
      * If the door is still closed after a previous open, we close the open record.
      */
     private void detectDoorTransition(Device d, boolean doorOpen, Timestamp at) {
+        // Buffered readings can arrive out of order. Only the most recent reading may
+        // drive the door state machine; otherwise an old buffered sample could reopen
+        // a door that a newer sample already reported closed.
+        Boolean hasNewer = jdbc.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM public.sensor_readings
+                    WHERE device_id = :d AND recorded_at > :at
+                )
+                """)
+                .param("d", d.id()).param("at", at)
+                .query(Boolean.class).optional().orElse(false);
+        if (Boolean.TRUE.equals(hasNewer)) {
+            return;
+        }
+
         var prev = jdbc.sql("SELECT last_door_open FROM public.device_state WHERE device_id = :d")
                 .param("d", d.id()).query(Boolean.class).optional();
 

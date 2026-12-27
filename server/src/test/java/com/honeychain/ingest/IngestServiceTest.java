@@ -55,6 +55,7 @@ class IngestServiceTest {
     private RateLimitProperties rateLimitProperties;
     private final StringBuilder sqlLog = new StringBuilder();
     private int sensorInsertRows = 1;
+    private boolean newerReadingExists = false;
 
     @BeforeEach
     void setUp() {
@@ -116,6 +117,33 @@ class IngestServiceTest {
     }
 
     @Test
+    void futureTimestampIsRejectedBeforeAnySensorWrite() {
+        ReadingRequest future = new ReadingRequest(
+                UID, new BigDecimal("34.2"), new BigDecimal("61.5"), new BigDecimal("28.4"),
+                null, Instant.now().plusSeconds(3600), null, null);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> service.recordReading(future, "device-token"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .satisfies(error -> assertThat(((org.springframework.web.server.ResponseStatusException) error)
+                        .getStatusCode()).isEqualTo(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY));
+        assertThat(sqlLog.toString()).doesNotContain("INSERT INTO public.sensor_readings");
+        verify(provisioning, never()).activateOnFirstReading(any());
+    }
+
+    @Test
+    void outOfOrderReadingDoesNotMutateDoorState() {
+        newerReadingExists = true;
+        ReadingRequest doorOpen = new ReadingRequest(
+                UID, new BigDecimal("34.2"), new BigDecimal("61.5"), new BigDecimal("28.4"),
+                true, Instant.parse("2026-11-29T10:00:00Z"), null, null);
+
+        service.recordReading(doorOpen, "device-token");
+
+        assertThat(sqlLog.toString()).doesNotContain("INSERT INTO public.device_state");
+    }
+
+    @Test
     void healthReportDoesNotActivateDevice() {
         service.recordHealth(new HealthRequest(
                 UID, new BigDecimal("3.9"), -58, 91, -58, 3600L, "ok", Instant.now()), "device-token");
@@ -166,7 +194,10 @@ class IngestServiceTest {
         JdbcClient.ResultQuerySpec result = mock(JdbcClient.ResultQuerySpec.class);
         when(result.listOfRows()).thenReturn(java.util.List.of());
         JdbcClient.MappedQuerySpec mapped = mock(JdbcClient.MappedQuerySpec.class);
-        when(mapped.optional()).thenReturn(java.util.Optional.empty());
+        when(mapped.optional()).thenAnswer(invocation ->
+                sql.contains("recorded_at > :at")
+                        ? java.util.Optional.of(newerReadingExists)
+                        : java.util.Optional.empty());
         when(spec.query()).thenReturn(result);
         when(spec.query(any(Class.class))).thenReturn(mapped);
         when(spec.update()).thenReturn(

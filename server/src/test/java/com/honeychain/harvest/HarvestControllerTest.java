@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -22,6 +23,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
@@ -88,6 +90,28 @@ class HarvestControllerTest {
                         .header("Authorization", "Bearer " + TOKEN))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error", containsString("Harvest session not found")));
+    }
+
+    @Test
+    void negativeFinalWeightIsRejectedByValidation() throws Exception {
+        mockMvc.perform(post("/api/harvest-sessions/" + sessionId + "/final-weight")
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"finalWeightKg\": -5}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("finalWeightKg")));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void zeroOrNegativeConfirmedQuantityIsRejectedByValidation() throws Exception {
+        mockMvc.perform(post("/api/harvest-sessions/" + sessionId + "/confirm")
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmedQuantityKg\": 0}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", containsString("confirmedQuantityKg")));
+        verifyNoInteractions(service);
     }
 
     @Test

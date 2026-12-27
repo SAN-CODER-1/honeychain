@@ -54,14 +54,19 @@ public class BlockchainOutboxWorker {
             """;
 
     static final String MARK_SUBMITTED_SQL = """
-            WITH ins AS (
+            WITH target AS (
+                SELECT id FROM public.blockchain_outbox
+                WHERE id = :outbox AND status = 'processing'
+                FOR UPDATE
+            ), ins AS (
                 INSERT INTO public.blockchain_anchors
                     (blockchain_record_id, network, contract_address, transaction_hash, status, submitted_at, confirmation_count)
-                VALUES (:rec, :network, :contract, :tx, 'submitted', now(), 0)
+                SELECT :rec, :network, :contract, :tx, 'submitted', now(), 0
+                FROM target
             )
             UPDATE public.blockchain_outbox
             SET status = 'submitted', locked_at = NULL, last_error = NULL, updated_at = now()
-            WHERE id = :outbox
+            WHERE id IN (SELECT id FROM target)
             """;
 
     static final String RETRY_SQL = """
@@ -73,7 +78,7 @@ public class BlockchainOutboxWorker {
                     THEN now() + (CAST(:secs AS integer) * interval '1 second')
                     ELSE available_at END,
                 updated_at = now()
-            WHERE id = :id
+            WHERE id = :id AND status = 'processing'
             """;
 
     static final String SUBMITTED_ANCHORS_SQL = """
@@ -106,6 +111,7 @@ public class BlockchainOutboxWorker {
             SET status = 'completed', locked_at = NULL, last_error = NULL, updated_at = now()
             FROM upd u
             WHERE o.blockchain_record_id = u.blockchain_record_id
+              AND o.status = 'submitted'
             """;
 
     static final String MARK_ANCHOR_FAILED_SQL = """
@@ -121,6 +127,7 @@ public class BlockchainOutboxWorker {
             SET status = 'failed', locked_at = NULL, last_error = :err, updated_at = now()
             FROM upd u
             WHERE o.blockchain_record_id = u.blockchain_record_id
+              AND o.status = 'submitted'
             """;
 
     private final JdbcClient jdbc;
