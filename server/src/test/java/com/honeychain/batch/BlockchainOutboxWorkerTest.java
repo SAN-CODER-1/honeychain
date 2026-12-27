@@ -201,6 +201,112 @@ class BlockchainOutboxWorkerTest {
     }
 
     @Test
+    void alreadyAnchoredRecordIsReconciledWithoutResubmitting() {
+        claimedRows = List.of(claimedRow(1));
+        gateway.anchorState = new AnchorChainGateway.AnchorState(2L, "0x" + HASH, 123L, "0xsigner");
+
+        worker.runCycle();
+
+        assertThat(gateway.submitCalls).isZero();
+        SqlCall reconcile = singleCall("INSERT INTO public.blockchain_anchors");
+        assertThat(reconcile.params.get("rec")).isEqualTo(RECORD_ID);
+        assertThat(reconcile.params.get("network")).isEqualTo("Polygon Amoy Testnet");
+        assertThat(reconcile.params.get("contract")).isEqualTo("0xcontract");
+        assertThat(reconcile.params.get("outbox")).isEqualTo(OUTBOX_ID);
+        assertThat(calls).noneSatisfy(c -> assertThat(c.sql).contains("SET status = :status"));
+        assertThat(gateway.verifiedVersion).isEqualTo(2L);
+    }
+
+    @Test
+    void failedHistoricalSubmissionIsReconciledWhenItsReceiptSucceeded() {
+        Map<String, Object> row = claimedRow(1);
+        row.put("last_tx_hash", "0xoldtx");
+        claimedRows = List.of(row);
+        gateway.anchorState = new AnchorChainGateway.AnchorState(2L, HASH, 123L, "0xsigner");
+        gateway.receiptsByTx.put("0xoldtx", new AnchorChainGateway.TxReceipt(true, true, 100L, "0xcontract"));
+        gateway.latestBlock = 105L;
+
+        worker.runCycle();
+
+        assertThat(gateway.submitCalls).isZero();
+        SqlCall reconcile = singleCall("WHERE transaction_hash = :tx");
+        assertThat(reconcile.params.get("tx")).isEqualTo("0xoldtx");
+        assertThat(reconcile.params.get("rec")).isEqualTo(RECORD_ID);
+        assertThat(reconcile.params.get("block")).isEqualTo(100L);
+        assertThat(reconcile.params.get("conf")).isEqualTo(6);
+        assertThat(reconcile.params.get("outbox")).isEqualTo(OUTBOX_ID);
+        assertThat(calls).noneSatisfy(c -> assertThat(c.sql).contains("INSERT INTO public.blockchain_anchors"));
+    }
+
+    @Test
+    void newerOnChainVersionFailsOutboxWithoutSubmitting() {
+        claimedRows = List.of(claimedRow(1));
+        gateway.anchorState = new AnchorChainGateway.AnchorState(4L, "0x" + "b".repeat(64), 200L, "0xsigner");
+
+        worker.runCycle();
+
+        assertThat(gateway.submitCalls).isZero();
+        SqlCall failed = singleCall("SET status = :status");
+        assertThat(failed.params.get("status")).isEqualTo("failed");
+        assertThat((String) failed.params.get("err")).contains("newer snapshot version (v4)");
+    }
+
+    @Test
+    void submitFailureReconcilesWhenChainAlreadyHasTheAnchor() {
+        claimedRows = List.of(claimedRow(1));
+        gateway.anchorSequence.add(AnchorChainGateway.AnchorState.notFound());
+        gateway.anchorSequence.add(new AnchorChainGateway.AnchorState(2L, HASH, 123L, "0xsigner"));
+        gateway.submitError = new IllegalStateException("execution reverted");
+
+        worker.runCycle();
+
+        assertThat(gateway.submitCalls).isEqualTo(1);
+        singleCall("INSERT INTO public.blockchain_anchors");
+        assertThat(calls).noneSatisfy(c -> assertThat(c.sql).contains("SET status = :status"));
+    }
+
+    @Test
+    void submitStaleVersionFailureMarksPermanentWhenNewerVersionExists() {
+        claimedRows = List.of(claimedRow(1));
+        gateway.anchorSequence.add(AnchorChainGateway.AnchorState.notFound());
+        gateway.anchorSequence.add(new AnchorChainGateway.AnchorState(4L, "0x" + "b".repeat(64), 200L, "0xsigner"));
+        gateway.submitError = new IllegalStateException("execution reverted");
+
+        worker.runCycle();
+
+        SqlCall failed = singleCall("SET status = :status");
+        assertThat(failed.params.get("status")).isEqualTo("failed");
+        assertThat((String) failed.params.get("err")).contains("newer snapshot version (v4)");
+    }
+
+    @Test
+    void receiptTimeoutIsConfirmedWhenContractStateAlreadyMatches() {
+        submittedRows = List.of(submittedRow(true, false));
+        gateway.receiptResult = AnchorChainGateway.TxReceipt.notFound();
+        gateway.anchorState = new AnchorChainGateway.AnchorState(2L, HASH, 123L, "0xsigner");
+
+        worker.runCycle();
+
+        SqlCall confirm = singleCall("SET status = 'confirmed'");
+        assertThat(confirm.params.get("anchor")).isEqualTo(ANCHOR_ID);
+        assertThat(calls).noneSatisfy(c -> assertThat(c.sql).contains("SET status = 'failed'"));
+        assertThat(gateway.verifiedVersion).isEqualTo(2L);
+    }
+
+    @Test
+    void receiptTimeoutFailsWhenSupersededByNewerOnChainVersion() {
+        submittedRows = List.of(submittedRow(true, false));
+        gateway.receiptResult = AnchorChainGateway.TxReceipt.notFound();
+        gateway.anchorState = new AnchorChainGateway.AnchorState(3L, "0x" + "b".repeat(64), 123L, "0xsigner");
+
+        worker.runCycle();
+
+        SqlCall failed = singleCall("SET status = 'failed', error_message = :err");
+        assertThat((String) failed.params.get("err")).contains("newer snapshot version (v3)");
+        assertThat(gateway.verifyCalled).isFalse();
+    }
+
+    @Test
     void stateChangingSqlIsGuardedAgainstStaleOutboxState() {
         assertThat(BlockchainOutboxWorker.MARK_SUBMITTED_SQL)
                 .contains("status = 'processing'")
@@ -208,6 +314,9 @@ class BlockchainOutboxWorkerTest {
         assertThat(BlockchainOutboxWorker.RETRY_SQL).contains("AND status = 'processing'");
         assertThat(BlockchainOutboxWorker.MARK_CONFIRMED_SQL).contains("AND o.status = 'submitted'");
         assertThat(BlockchainOutboxWorker.MARK_ANCHOR_FAILED_SQL).contains("AND o.status = 'submitted'");
+        assertThat(BlockchainOutboxWorker.MARK_RECONCILED_FROM_TX_SQL).contains("AND o.status = 'processing'");
+        assertThat(BlockchainOutboxWorker.MARK_RECONCILED_CHAIN_SQL).contains("status = 'processing'");
+        assertThat(BlockchainOutboxWorker.MARK_CONFIRMED_FROM_CHAIN_SQL).contains("AND o.status = 'submitted'");
     }
 
     @Test
@@ -300,7 +409,12 @@ class BlockchainOutboxWorkerTest {
         long latestBlock = 0L;
         String submittedTxHash = "0xsubmitted";
         Exception submitError;
+        int submitCalls = 0;
         TxReceipt receiptResult = TxReceipt.notFound();
+        final Map<String, TxReceipt> receiptsByTx = new LinkedHashMap<>();
+        AnchorState anchorState = AnchorState.notFound();
+        final List<AnchorState> anchorSequence = new ArrayList<>();
+        int anchorCalls = 0;
         boolean verifyResult = true;
         boolean verifyCalled = false;
         boolean closed = false;
@@ -315,6 +429,7 @@ class BlockchainOutboxWorkerTest {
 
         @Override
         public String submitAnchor(String batchCode, String dataHashHex, long version) throws Exception {
+            submitCalls++;
             if (submitError != null) {
                 throw submitError;
             }
@@ -323,12 +438,22 @@ class BlockchainOutboxWorkerTest {
 
         @Override
         public TxReceipt receipt(String transactionHash) {
-            return receiptResult;
+            TxReceipt byTx = receiptsByTx.get(transactionHash);
+            return byTx != null ? byTx : receiptResult;
         }
 
         @Override
         public long latestBlockNumber() {
             return latestBlock;
+        }
+
+        @Override
+        public AnchorState anchor(String batchCode) {
+            int index = anchorCalls++;
+            if (index < anchorSequence.size()) {
+                return anchorSequence.get(index);
+            }
+            return anchorState;
         }
 
         @Override

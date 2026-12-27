@@ -3,14 +3,19 @@ package com.honeychain.publicapi;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.honeychain.batch.BatchSnapshotService;
+import com.honeychain.cache.CacheService;
 import com.honeychain.publicapi.PublicDtos.PublicBatch;
+import com.honeychain.publicapi.PublicDtos.PublicBlockchain;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
@@ -41,8 +46,11 @@ class PublicVerificationServiceTest {
     @Mock
     private JdbcClient jdbc;
 
+    private static final String HASH = "a".repeat(64);
+
     private PublicVerificationService service;
     private boolean found = true;
+    private Map<String, Object> blockchainRow;
 
     @BeforeEach
     void setUp() {
@@ -85,6 +93,71 @@ class PublicVerificationServiceTest {
                 """;
         assertThat(service.recomputeHash(snapshot))
                 .isEqualTo("0e7f7bd85fd3a4865473987ac6fb83f064da7bda39a99cfbec09b6f1a8069778");
+    }
+
+    @Test
+    void confirmedProofIsKeptWhenLiveChainCheckMatches() {
+        blockchainRow = confirmedBlockchainRow();
+        PublicBlockchain proof = verifyWithLiveCheck(new OnChainVerificationService.Result(
+                OnChainVerificationService.Outcome.CONFIRMED, null));
+
+        assertThat(proof.status()).isEqualTo("confirmed");
+        assertThat(proof.verified()).isTrue();
+    }
+
+    @Test
+    void confirmedProofIsRejectedWhenLiveChainCheckMismatches() {
+        blockchainRow = confirmedBlockchainRow();
+        PublicBlockchain proof = verifyWithLiveCheck(new OnChainVerificationService.Result(
+                OnChainVerificationService.Outcome.MISMATCH, "different hash on-chain"));
+
+        assertThat(proof.status()).isEqualTo("verification_failed");
+        assertThat(proof.verified()).isFalse();
+        assertThat(proof.reason()).contains("on-chain registry");
+    }
+
+    @Test
+    void confirmedProofIsNotVerifiedWhenLiveChainCheckIsUnavailable() {
+        blockchainRow = confirmedBlockchainRow();
+        PublicBlockchain proof = verifyWithLiveCheck(new OnChainVerificationService.Result(
+                OnChainVerificationService.Outcome.UNAVAILABLE, "timeout"));
+
+        assertThat(proof.status()).isEqualTo("verification_unavailable");
+        assertThat(proof.verified()).isFalse();
+        assertThat(proof.reason()).contains("temporarily unavailable");
+    }
+
+    private PublicBlockchain verifyWithLiveCheck(OnChainVerificationService.Result result) {
+        BatchSnapshotService snapshots = mock(BatchSnapshotService.class);
+        lenient().when(snapshots.hashStored(any())).thenReturn(HASH);
+        lenient().when(snapshots.build(BATCH_ID))
+                .thenReturn(new BatchSnapshotService.Snapshot("{}", HASH, Map.of()));
+        OnChainVerificationService onChain = mock(OnChainVerificationService.class);
+        when(onChain.enabled()).thenReturn(true);
+        when(onChain.verify(eq("HNY-SAMPLE-001"), eq(HASH), anyLong(), eq("0xcontract")))
+                .thenReturn(result);
+        PublicVerificationService liveService = new PublicVerificationService(
+                jdbc, new ObjectMapper(), CacheService.disabled(), snapshots, onChain);
+        return liveService.verify("HNY-SAMPLE-001").blockchain();
+    }
+
+    private Map<String, Object> confirmedBlockchainRow() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("data_hash", HASH);
+        row.put("hash_algorithm", "SHA-256");
+        row.put("snapshot_version", 2);
+        row.put("snapshot_json", "{}");
+        row.put("anchor_status", "confirmed");
+        row.put("network", "Polygon Amoy Testnet");
+        row.put("contract_address", "0xcontract");
+        row.put("transaction_hash", "0xtx");
+        row.put("block_number", 123L);
+        row.put("confirmation_count", 5);
+        row.put("verified_at", OffsetDateTime.parse("2026-12-27T10:00:00Z"));
+        row.put("error_message", null);
+        row.put("outbox_status", "completed");
+        row.put("outbox_last_error", null);
+        return row;
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -140,7 +213,7 @@ class PublicVerificationServiceTest {
             return List.of(row);
         }
         if (sql.contains("FROM public.blockchain_records br")) {
-            return List.of();
+            return blockchainRow == null ? List.of() : List.of(blockchainRow);
         }
         return List.of();
     }
@@ -153,6 +226,14 @@ class PublicVerificationServiceTest {
                     String name = method.getName();
                     if ("getObject".equals(name) || "getString".equals(name)) {
                         return args != null && args.length > 0 ? row.get(args[0]) : null;
+                    }
+                    if ("getLong".equals(name)) {
+                        Object value = args != null && args.length > 0 ? row.get(args[0]) : null;
+                        return value instanceof Number number ? number.longValue() : 0L;
+                    }
+                    if ("getInt".equals(name)) {
+                        Object value = args != null && args.length > 0 ? row.get(args[0]) : null;
+                        return value instanceof Number number ? number.intValue() : 0;
                     }
                     return null;
                 });

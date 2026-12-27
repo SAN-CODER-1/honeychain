@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -81,16 +82,27 @@ public class PublicVerificationService {
     private final JdbcClient jdbc;
     private final BatchSnapshotService snapshots;
     private final CacheService cache;
+    private final OnChainVerificationService onChain;
 
     public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper) {
-        this(jdbc, mapper, CacheService.disabled(), new BatchSnapshotService(jdbc, mapper));
+        this(jdbc, mapper, CacheService.disabled(), new BatchSnapshotService(jdbc, mapper), null);
+    }
+
+    public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache, BatchSnapshotService snapshots) {
+        this(jdbc, mapper, cache, snapshots, null);
     }
 
     @Autowired
-    public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache, BatchSnapshotService snapshots) {
+    public PublicVerificationService(
+            JdbcClient jdbc,
+            ObjectMapper mapper,
+            CacheService cache,
+            BatchSnapshotService snapshots,
+            @Nullable OnChainVerificationService onChain) {
         this.jdbc = jdbc;
         this.snapshots = snapshots;
         this.cache = cache;
+        this.onChain = onChain;
     }
 
     public PublicBatch verify(String batchCode) {
@@ -118,7 +130,7 @@ public class PublicVerificationService {
                         instant(rs, "occurred_at")
                 )).list();
 
-        PublicBlockchain proof = loadBlockchain(batchId);
+        PublicBlockchain proof = loadBlockchain(batchId, (String) batch.get("batch_code"));
         return new PublicBatch(
                 (String) batch.get("batch_code"),
                 (UUID) batch.get("public_id"),
@@ -138,10 +150,10 @@ public class PublicVerificationService {
     }
 
     String blockchainStatus(UUID batchId) {
-        return loadBlockchain(batchId).status();
+        return loadBlockchain(batchId, null).status();
     }
 
-    private PublicBlockchain loadBlockchain(UUID batchId) {
+    private PublicBlockchain loadBlockchain(UUID batchId, String batchCode) {
         return jdbc.sql(BLOCKCHAIN_SQL)
                 .param("batchId", batchId)
                 .query((rs, rowNum) -> {
@@ -160,19 +172,44 @@ public class PublicVerificationService {
                             true, dataHash, storedSnapshotHash, currentSnapshotHash,
                             anchorStatus, verifiedAt, rs.getString("error_message"),
                             rs.getString("outbox_status"), rs.getString("outbox_last_error"));
+                    String status = proof.status();
+                    boolean verified = proof.verified();
+                    String reason = proof.reason();
+                    String contractAddress = rs.getString("contract_address");
+                    Integer snapshotVersion = (Integer) rs.getObject("snapshot_version");
+                    if (verified && onChain != null && onChain.enabled() && batchCode != null
+                            && snapshotVersion != null) {
+                        OnChainVerificationService.Result check = onChain.verify(
+                                batchCode, dataHash, snapshotVersion.longValue(), contractAddress);
+                        switch (check.outcome()) {
+                            case CONFIRMED -> {
+                                // Independently confirmed against the live contract.
+                            }
+                            case MISMATCH -> {
+                                status = "verification_failed";
+                                verified = false;
+                                reason = "The on-chain registry does not match the recorded snapshot fingerprint.";
+                            }
+                            case UNAVAILABLE -> {
+                                status = "verification_unavailable";
+                                verified = false;
+                                reason = "On-chain verification is temporarily unavailable; try again shortly.";
+                            }
+                        }
+                    }
                     return new PublicBlockchain(
-                            proof.status(),
+                            status,
                             dataHash,
                             rs.getString("hash_algorithm"),
-                            (Integer) rs.getObject("snapshot_version"),
-                            proof.verified(),
+                            snapshotVersion,
+                            verified,
                             rs.getString("network"),
-                            rs.getString("contract_address"),
+                            contractAddress,
                             rs.getString("transaction_hash"),
                             rs.getObject("block_number") == null ? null : rs.getLong("block_number"),
                             rs.getObject("confirmation_count") == null ? null : rs.getInt("confirmation_count"),
                             verifiedAt,
-                            proof.reason()
+                            reason
                     );
                 }).list().stream().findFirst()
                 .orElse(new PublicBlockchain("not_anchored", null, null, null, false,

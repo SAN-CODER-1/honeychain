@@ -28,6 +28,7 @@ function proofLabel(status: string): string {
     case 'pending': return 'Anchoring queued'
     case 'mismatch': return 'Verification mismatch'
     case 'verification_failed': return 'Verification failed'
+    case 'verification_unavailable': return 'On-chain verification unavailable'
     case 'failed': return 'Anchoring failed'
     default: return 'Not anchored'
   }

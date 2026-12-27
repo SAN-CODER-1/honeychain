@@ -51,6 +51,12 @@ honeychain:
     receipt-timeout-seconds: ${HONEYCHAIN_BLOCKCHAIN_RECEIPT_TIMEOUT_SECONDS:1800}
     poll-ms: ${HONEYCHAIN_BLOCKCHAIN_POLL_MS:30000}
     network: ${POLYGON_NETWORK_NAME:Polygon Amoy Testnet}
+    # EIP-1559 fee caps in gwei. Transactions are never sent above these limits.
+    max-priority-fee-gwei: ${POLYGON_MAX_PRIORITY_FEE_GWEI:30}
+    max-fee-gwei: ${POLYGON_MAX_FEE_GWEI:100}
+    # Optional read-only live verification on the public verification page.
+    # Requires only POLYGON_AMOY_RPC_URL + POLYGON_CONTRACT_ADDRESS (no signer key).
+    public-verify-enabled: ${HONEYCHAIN_BLOCKCHAIN_PUBLIC_VERIFY_ENABLED:false}
   cache:
     # Redis read-through cache with automatic DB fallback when Redis is unavailable.
     enabled: ${CACHE_ENABLED:true}

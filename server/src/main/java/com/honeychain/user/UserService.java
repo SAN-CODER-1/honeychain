@@ -85,6 +85,17 @@ public class UserService {
                         "Profile could not be loaded"));
     }
 
+    /** True only when the JWT subject has an existing profile with role {@code admin}. */
+    public boolean isAdmin(String uid) {
+        UUID userId = parseUid(uid);
+        return jdbc.sql("SELECT role FROM public.profiles WHERE id = :id")
+                .param("id", userId)
+                .query(String.class)
+                .list()
+                .stream()
+                .anyMatch(role -> role != null && "admin".equalsIgnoreCase(role.trim()));
+    }
+
     @Transactional
     public Profile update(String uid, Map<String, Object> body) {
         UUID userId = parseUid(uid);

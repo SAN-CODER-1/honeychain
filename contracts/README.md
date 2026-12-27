@@ -33,11 +33,25 @@ Provide a funded Amoy signer only through the environment (never commit keys):
 ```bash
 export POLYGON_AMOY_RPC_URL=https://rpc-amoy.polygon.technology
 export POLYGON_SIGNER_PRIVATE_KEY=0x...
+# Optional: authorize a separate low-balance hot wallet as anchorer instead of
+# letting the backend use the owner/deployer key.
+export POLYGON_ANCHORER_ADDRESS=0x...
 npm run deploy:amoy
 ```
 
-Record the printed contract address as `POLYGON_CONTRACT_ADDRESS` on the backend.
-The deploy script refuses to run on any chain other than 80002.
+The deploy script:
+
+- refuses to run on any chain other than Polygon Amoy (80002);
+- validates `POLYGON_ANCHORER_ADDRESS` if provided and calls `setAnchorer(anchorer, true)`
+  from the owner/deployer account;
+- waits for the deployment receipt and prints the contract address, deploy tx hash,
+  block number, deployer/owner, effective anchorer, and explorer link;
+- writes a secret-free deployment record to `contracts/deployments/amoy.json`
+  (network, chainId, contractAddress, deployer, anchorer, tx hashes, block, timestamp).
+
+Record the printed contract address as `POLYGON_CONTRACT_ADDRESS` on the backend
+and, when a separate anchorer was authorized, set `POLYGON_SIGNER_PRIVATE_KEY` to
+that anchorer's key (never the owner key).
 
 ## Backend worker
 
