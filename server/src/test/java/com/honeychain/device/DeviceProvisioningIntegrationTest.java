@@ -15,6 +15,7 @@ import com.honeychain.device.DeviceProvisioningDtos.VerifyPinRequest;
 import com.honeychain.device.DeviceProvisioningDtos.VerifyPinResponse;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -28,6 +29,7 @@ import org.springframework.web.server.ResponseStatusException;
  * persists after the run.
  */
 @SpringBootTest
+@Tag("integration")
 @Transactional
 class DeviceProvisioningIntegrationTest {
 
