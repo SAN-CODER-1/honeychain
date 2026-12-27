@@ -2,6 +2,7 @@ package com.honeychain.ingest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -55,6 +56,7 @@ class IngestServiceTest {
     private RateLimitProperties rateLimitProperties;
     private final StringBuilder sqlLog = new StringBuilder();
     private int sensorInsertRows = 1;
+    private int healthInsertRows = 1;
     private boolean newerReadingExists = false;
 
     @BeforeEach
@@ -152,6 +154,19 @@ class IngestServiceTest {
     }
 
     @Test
+    void duplicateHealthReportSkipsConnectivityAndEventSideEffects() {
+        healthInsertRows = 0;
+        service.recordHealth(new HealthRequest(
+                UID, new BigDecimal("3.9"), -58, 91, -58, 3600L, "ok", Instant.now()), "device-token");
+
+        assertThat(sqlLog.toString())
+                .contains("INSERT INTO public.device_health")
+                .doesNotContain("UPDATE public.devices")
+                .doesNotContain("SELECT CASE WHEN last_seen_at IS NULL");
+        verify(events, never()).recordIfNoRecent(any(), anyString(), anyInt(), anyString(), anyString(), anyString(), any(), any(), any());
+    }
+
+    @Test
     void heartbeatUpdatesLastSeenAndReturnsServerTime() {
         var response = service.heartbeat(new HeartbeatRequest(UID, "1.0.0", 120L, -55, 100000L, "healthy", Instant.now()), "device-token");
 
@@ -201,7 +216,8 @@ class IngestServiceTest {
         when(spec.query()).thenReturn(result);
         when(spec.query(any(Class.class))).thenReturn(mapped);
         when(spec.update()).thenReturn(
-                sql.contains("INSERT INTO public.sensor_readings") ? sensorInsertRows : 1);
+                sql.contains("INSERT INTO public.sensor_readings") ? sensorInsertRows
+                        : sql.contains("INSERT INTO public.device_health") ? healthInsertRows : 1);
         return spec;
     }
 }

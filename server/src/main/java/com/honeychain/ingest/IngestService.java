@@ -182,7 +182,7 @@ public class IngestService {
         enforceDeviceRateLimit(d);
         Timestamp at = validatedRecordedAt(h.recordedAt());
 
-        jdbc.sql("""
+        int inserted = jdbc.sql("""
                 INSERT INTO public.device_health
                     (device_id, battery_voltage, wifi_rssi, battery_percentage,
                      signal_strength, uptime_seconds, device_status, recorded_at)
@@ -193,6 +193,11 @@ public class IngestService {
                 .param("bp", h.batteryPercentage()).param("sig", h.signalStrength())
                 .param("up", h.uptimeSeconds()).param("st", h.deviceStatus()).param("at", at)
                 .update();
+
+        // Replayed/duplicate health snapshots must not refresh connectivity state or emit events.
+        if (inserted == 0) {
+            return;
+        }
 
         touchHeartbeat(d);
         events.recordIfNoRecent(d.id(), "DEVICE_HEALTH_UPDATED", 300, "backend", "info",
