@@ -2,7 +2,6 @@ package com.honeychain.batch;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.honeychain.cache.CacheService;
 import com.honeychain.batch.BatchDtos.BatchBlockchain;
 import com.honeychain.batch.BatchDtos.BatchDetail;
@@ -11,7 +10,6 @@ import com.honeychain.batch.BatchDtos.BatchHarvest;
 import com.honeychain.batch.BatchDtos.BatchList;
 import com.honeychain.batch.BatchDtos.BatchQuality;
 import com.honeychain.batch.BatchDtos.BatchSummary;
-import com.honeychain.common.DeviceAuthService;
 import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -62,11 +60,27 @@ public class BatchService {
                 LIMIT 1
             ) qs ON TRUE
             LEFT JOIN LATERAL (
-                SELECT ba.status
+                SELECT COALESCE(
+                    ba.status,
+                    CASE o.status
+                        WHEN 'pending' THEN 'pending'
+                        WHEN 'processing' THEN 'pending'
+                        WHEN 'submitted' THEN 'submitted'
+                        WHEN 'failed' THEN 'failed'
+                        WHEN 'completed' THEN 'verification_failed'
+                    END
+                ) AS status
                 FROM public.blockchain_records br
-                JOIN public.blockchain_anchors ba ON ba.blockchain_record_id = br.id
+                LEFT JOIN LATERAL (
+                    SELECT a.status
+                    FROM public.blockchain_anchors a
+                    WHERE a.blockchain_record_id = br.id
+                    ORDER BY a.created_at DESC, a.id DESC
+                    LIMIT 1
+                ) ba ON TRUE
+                LEFT JOIN public.blockchain_outbox o ON o.blockchain_record_id = br.id
                 WHERE br.batch_id = b.id
-                ORDER BY ba.created_at DESC NULLS LAST, br.snapshot_version DESC, br.created_at DESC
+                ORDER BY br.snapshot_version DESC, br.created_at DESC
                 LIMIT 1
             ) ba ON TRUE
             WHERE b.created_by = CAST(:uid AS uuid)
@@ -100,11 +114,27 @@ public class BatchService {
                 LIMIT 1
             ) qs ON TRUE
             LEFT JOIN LATERAL (
-                SELECT ba.status
+                SELECT COALESCE(
+                    ba.status,
+                    CASE o.status
+                        WHEN 'pending' THEN 'pending'
+                        WHEN 'processing' THEN 'pending'
+                        WHEN 'submitted' THEN 'submitted'
+                        WHEN 'failed' THEN 'failed'
+                        WHEN 'completed' THEN 'verification_failed'
+                    END
+                ) AS status
                 FROM public.blockchain_records br
-                JOIN public.blockchain_anchors ba ON ba.blockchain_record_id = br.id
+                LEFT JOIN LATERAL (
+                    SELECT a.status
+                    FROM public.blockchain_anchors a
+                    WHERE a.blockchain_record_id = br.id
+                    ORDER BY a.created_at DESC, a.id DESC
+                    LIMIT 1
+                ) ba ON TRUE
+                LEFT JOIN public.blockchain_outbox o ON o.blockchain_record_id = br.id
                 WHERE br.batch_id = b.id
-                ORDER BY ba.created_at DESC NULLS LAST, br.snapshot_version DESC, br.created_at DESC
+                ORDER BY br.snapshot_version DESC, br.created_at DESC
                 LIMIT 1
             ) ba ON TRUE
             WHERE b.id = CAST(:id AS uuid)
@@ -143,29 +173,38 @@ public class BatchService {
 
     static final String BLOCKCHAIN_SQL = """
             SELECT br.data_hash, br.hash_algorithm, br.snapshot_version, br.snapshot_json::text AS snapshot_json,
-                   ba.status AS anchor_status
+                   ba.status AS anchor_status, ba.network, ba.contract_address, ba.transaction_hash,
+                   ba.block_number, ba.confirmation_count, ba.submitted_at, ba.verified_at, ba.error_message,
+                   o.status AS outbox_status, o.last_error AS outbox_last_error, o.attempts AS outbox_attempts
             FROM public.blockchain_records br
-            LEFT JOIN public.blockchain_anchors ba ON ba.blockchain_record_id = br.id
+            LEFT JOIN LATERAL (
+                SELECT a.*
+                FROM public.blockchain_anchors a
+                WHERE a.blockchain_record_id = br.id
+                ORDER BY a.created_at DESC, a.id DESC
+                LIMIT 1
+            ) ba ON TRUE
+            LEFT JOIN public.blockchain_outbox o ON o.blockchain_record_id = br.id
             WHERE br.batch_id = CAST(:id AS uuid)
-            ORDER BY br.snapshot_version DESC, br.created_at DESC, ba.created_at DESC NULLS LAST
+            ORDER BY br.snapshot_version DESC, br.created_at DESC
             LIMIT 1
             """;
 
     private static final Duration CACHE_TTL = Duration.ofSeconds(30);
 
     private final JdbcClient jdbc;
-    private final ObjectMapper canonical;
     private final CacheService cache;
+    private final BatchSnapshotService snapshots;
 
     public BatchService(JdbcClient jdbc, ObjectMapper mapper) {
-        this(jdbc, mapper, CacheService.disabled());
+        this(jdbc, mapper, CacheService.disabled(), new BatchSnapshotService(jdbc, mapper));
     }
 
     @Autowired
-    public BatchService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache) {
+    public BatchService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache, BatchSnapshotService snapshots) {
         this.jdbc = jdbc;
-        this.canonical = mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
         this.cache = cache;
+        this.snapshots = snapshots;
     }
 
     public BatchList list(String uid) {
@@ -221,7 +260,7 @@ public class BatchService {
                 summary.id(), summary.batchCode(), summary.publicId(), summary.status(),
                 summary.totalQuantityKg(), summary.createdAt(), summary.updatedAt(),
                 summary.isSample(), summary.sourceHiveId(), summary.sourceHiveCode(), summary.harvestDate(),
-                summary.qualityStatus(), summary.blockchainStatus(), summary.qrStatus(),
+                summary.qualityStatus(), blockchain.status(), summary.qrStatus(),
                 harvests, events, quality, blockchain
         );
     }
@@ -250,20 +289,47 @@ public class BatchService {
                 .param("id", batchId)
                 .query((rs, rowNum) -> {
                     String dataHash = rs.getString("data_hash");
+                    String snapshotJson = rs.getString("snapshot_json");
+                    String storedSnapshotHash = snapshots.hashStored(snapshotJson);
                     String anchorStatus = rs.getString("anchor_status");
-                    String status = blockchainStatus(anchorStatus);
-                    boolean verified = "confirmed".equals(status)
+                    Instant verifiedAt = instant(rs, "verified_at");
+                    String anchorError = rs.getString("error_message");
+                    String outboxStatus = rs.getString("outbox_status");
+                    String outboxError = rs.getString("outbox_last_error");
+
+                    String currentSnapshotHash = null;
+                    if ("confirmed".equalsIgnoreCase(anchorStatus)
                             && dataHash != null
-                            && dataHash.equals(recomputeHash(rs.getString("snapshot_json")));
+                            && dataHash.equals(storedSnapshotHash)
+                            && verifiedAt != null) {
+                        currentSnapshotHash = snapshots.build(batchId).dataHash();
+                    }
+                    BlockchainProofEvaluator.ProofResult proof = BlockchainProofEvaluator.evaluate(
+                            true, dataHash, storedSnapshotHash, currentSnapshotHash,
+                            anchorStatus, verifiedAt, anchorError, outboxStatus, outboxError);
+
+                    String errorMessage = proof.reason() != null
+                            ? proof.reason()
+                            : (proof.verified() ? null : firstNonBlank(outboxError, anchorError));
                     return new BatchBlockchain(
-                            status,
+                            proof.status(),
                             dataHash,
                             rs.getString("hash_algorithm"),
                             (Integer) rs.getObject("snapshot_version"),
-                            verified
+                            proof.verified(),
+                            rs.getString("network"),
+                            rs.getString("contract_address"),
+                            rs.getString("transaction_hash"),
+                            rs.getObject("block_number") == null ? null : rs.getLong("block_number"),
+                            rs.getObject("confirmation_count") == null ? null : rs.getInt("confirmation_count"),
+                            instant(rs, "submitted_at"),
+                            verifiedAt,
+                            errorMessage,
+                            proof.reason()
                     );
                 }).list().stream().findFirst()
-                .orElse(new BatchBlockchain("not_anchored", null, null, null, false));
+                .orElse(new BatchBlockchain("not_anchored", null, null, null, false,
+                        null, null, null, null, null, null, null, null, null));
     }
 
     static String blockchainStatus(String anchorStatus) {
@@ -274,16 +340,13 @@ public class BatchService {
     }
 
     String recomputeHash(String snapshotJson) {
-        if (snapshotJson == null) {
-            return null;
-        }
-        try {
-            Object parsed = canonical.readValue(snapshotJson, Object.class);
-            String canonicalJson = canonical.writeValueAsString(parsed);
-            return DeviceAuthService.sha256Hex(canonicalJson);
-        } catch (Exception e) {
-            return null;
-        }
+        return snapshots.hashStored(snapshotJson);
+    }
+
+    private static String firstNonBlank(String first, String second) {
+        if (first != null && !first.isBlank()) return first;
+        if (second != null && !second.isBlank()) return second;
+        return null;
     }
 
     private static UUID uuid(ResultSet rs, String column) throws SQLException {

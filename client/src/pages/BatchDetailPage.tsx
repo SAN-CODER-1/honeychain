@@ -2,17 +2,18 @@ import React, { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, QrCode, Scale, Calendar, Hexagon, Package, CheckCircle, Link2,
-  ShieldCheck,
+  ShieldCheck, ExternalLink, RefreshCw,
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
-import { useBatchDetail } from '@/hooks/useData'
+import { createBlockchainRecord, useBatchDetail } from '@/hooks/useData'
+import { errorMessage } from '@/lib/apiClient'
 import {
   Card, CardHeader, CardTitle, Badge, Skeleton, EmptyState,
   PageHeader, ErrorBanner, SampleDataBadge,
 } from '@/components/ui'
 import { formatDate, formatDateTime, formatWeight, formatOrDash, generateBatchQR } from '@/lib/utils'
 import type {
-  BatchBlockchainDto, BatchEventDto, BatchHarvestDto, BatchQualityDto,
+  BatchBlockchainDto, BatchDetailDto, BatchEventDto, BatchHarvestDto, BatchQualityDto,
 } from '@/types/api'
 
 type TabKey = 'journey' | 'harvests' | 'quality' | 'blockchain' | 'qr'
@@ -25,8 +26,30 @@ function statusLabel(value?: string | null, fallback = 'Pending'): string {
 function blockchainStatusLabel(value?: string | null): string {
   const normalized = (value ?? '').toLowerCase()
   if (!normalized || normalized === 'not_anchored') return 'Not anchored'
-  if (normalized === 'pending' || normalized === 'submitted') return 'Verification pending'
+  if (normalized === 'pending') return 'Queued for anchoring'
+  if (normalized === 'submitted') return 'Awaiting confirmations'
+  if (normalized === 'confirmed') return 'Anchored and verified'
+  if (normalized === 'mismatch') return 'Verification mismatch'
+  if (normalized === 'verification_failed') return 'Verification failed'
+  if (normalized === 'failed') return 'Anchoring failed'
   return statusLabel(value)
+}
+
+type BadgeVariant = 'verified' | 'warning' | 'critical' | 'default'
+
+function proofBadgeVariant(status?: string | null, verified?: boolean): BadgeVariant {
+  const normalized = (status ?? '').toLowerCase()
+  if (normalized === 'confirmed' || normalized === 'verified') return verified ? 'verified' : 'warning'
+  if (normalized === 'failed' || normalized === 'mismatch' || normalized === 'verification_failed') return 'critical'
+  if (normalized === 'pending' || normalized === 'submitted') return 'warning'
+  return 'default'
+}
+
+function explorerBase(network?: string | null): string | null {
+  const normalized = (network ?? '').toLowerCase()
+  if (normalized.includes('amoy')) return 'https://amoy.polygonscan.com'
+  if (normalized.includes('mainnet')) return 'https://polygonscan.com'
+  return null
 }
 
 function qrStatusLabel(value?: string | null): string {
@@ -159,50 +182,177 @@ function QualityPanel({ quality }: { quality?: BatchQualityDto | null }) {
   )
 }
 
-function BlockchainPanel({ blockchain }: { blockchain?: BatchBlockchainDto | null }) {
+function BlockchainPanel({
+  batch,
+  isSample,
+}: {
+  batch: BatchDetailDto
+  isSample: boolean
+}) {
+  const blockchain: BatchBlockchainDto | null | undefined = batch.blockchain
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
   const status = (blockchain?.status ?? 'not_anchored').toLowerCase()
   const notAnchored = !blockchain || status === 'not_anchored'
+  const verified = Boolean(blockchain?.verified) && status === 'confirmed'
+  const pending = status === 'pending' || status === 'submitted'
+  const failed = status === 'failed' || status === 'mismatch' || status === 'verification_failed'
+  const base = explorerBase(blockchain?.network)
+  const txUrl = base && blockchain?.transaction_hash ? `${base}/tx/${blockchain.transaction_hash}` : null
+  const contractUrl = base && blockchain?.contract_address ? `${base}/address/${blockchain.contract_address}` : null
 
-  if (notAnchored) {
-    return (
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
-        <div className="flex items-center gap-3">
-          <Link2 size={22} className="shrink-0 text-amber-600" />
-          <div>
-            <p className="font-semibold text-amber-800">Not anchored</p>
-            <p className="mt-1 text-sm text-amber-700">Verification pending — no blockchain proof is available for this batch.</p>
-          </div>
-        </div>
-      </div>
-    )
+  const tone = verified
+    ? 'border-sage-200 bg-sage-50 text-sage-800'
+    : failed
+      ? 'border-red-200 bg-red-50 text-red-800'
+      : notAnchored
+        ? 'border-amber-200 bg-amber-50 text-amber-800'
+        : 'border-amber-200 bg-amber-50 text-amber-800'
+
+  async function queueProof() {
+    setBusy(true)
+    setActionError(null)
+    setNotice(null)
+    try {
+      const result = await createBlockchainRecord(batch.id)
+      setNotice(result.status === 'existing'
+        ? 'This snapshot is already queued or anchored. No duplicate job was created.'
+        : 'Snapshot fingerprinted and queued for anchoring.')
+    } catch (err) {
+      setActionError(errorMessage(err))
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="default">{statusLabel(blockchain?.status)}</Badge>
-        <Badge variant={blockchain?.verified ? 'verified' : 'warning'}>
-          {blockchain?.verified ? 'Fingerprint verified' : 'Verification pending'}
-        </Badge>
+      <div className={`rounded-xl border p-4 flex items-start gap-3 ${tone}`}>
+        {verified ? <ShieldCheck size={22} className="shrink-0 mt-0.5" /> : <Link2 size={22} className="shrink-0 mt-0.5" />}
+        <div>
+          <p className="font-semibold">{blockchainStatusLabel(status)}</p>
+          <p className="mt-1 text-sm">
+            {verified
+              ? 'The stored fingerprint matches the anchored on-chain value and the current batch data.'
+              : notAnchored
+                ? 'No blockchain proof is available for this batch. A QR code alone is not proof of authenticity.'
+                : blockchain?.reason ?? (pending
+                  ? 'Anchoring is in progress. The status refreshes automatically.'
+                  : 'Blockchain verification is not complete.')}
+          </p>
+        </div>
       </div>
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-        <div className="rounded-xl bg-gray-50 p-3">
-          <dt className="text-xs text-gray-400">Status</dt>
-          <dd className="mt-1 font-semibold text-gray-800">{statusLabel(blockchain?.status)}</dd>
+
+      {notAnchored && !isSample && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={queueProof}
+            disabled={busy}
+            className="inline-flex items-center gap-2 rounded-xl bg-honey-600 px-4 py-2 text-sm font-semibold text-white hover:bg-honey-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {busy ? <RefreshCw size={16} className="animate-spin" /> : <Link2 size={16} />}
+            {busy ? 'Queueing…' : 'Queue blockchain proof'}
+          </button>
+          <p className="text-xs text-gray-500">
+            Hashes the current batch traceability snapshot (SHA-256) and queues it for Polygon Amoy anchoring when the worker is enabled.
+          </p>
         </div>
-        <div className="rounded-xl bg-gray-50 p-3">
-          <dt className="text-xs text-gray-400">Hash algorithm</dt>
-          <dd className="mt-1 font-semibold text-gray-800">{blockchain?.hash_algorithm ?? '—'}</dd>
+      )}
+
+      {failed && !isSample && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={queueProof}
+            disabled={busy}
+            className="inline-flex items-center gap-2 rounded-xl bg-honey-600 px-4 py-2 text-sm font-semibold text-white hover:bg-honey-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {busy ? <RefreshCw size={16} className="animate-spin" /> : <RefreshCw size={16} />}
+            {busy ? 'Queueing…' : 'Re-anchor current data'}
+          </button>
+          <p className="text-xs text-gray-500">
+            Creates a new snapshot version for the current batch data and retries anchoring.
+          </p>
         </div>
-        <div className="rounded-xl bg-gray-50 p-3">
-          <dt className="text-xs text-gray-400">Snapshot version</dt>
-          <dd className="mt-1 font-semibold text-gray-800">{blockchain?.snapshot_version ?? '—'}</dd>
-        </div>
-        <div className="rounded-xl bg-gray-50 p-3 col-span-full">
-          <dt className="text-xs text-gray-400">Data hash</dt>
-          <dd className="mt-1 font-mono text-xs text-gray-700 break-all">{blockchain?.data_hash ?? '—'}</dd>
-        </div>
-      </dl>
+      )}
+
+      {isSample && (
+        <p className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs text-gray-500">
+          Sample batches are demonstration records and are never anchored on-chain.
+        </p>
+      )}
+
+      {notice && <p className="text-sm text-sage-700">{notice}</p>}
+      {actionError && <ErrorBanner message={actionError} />}
+
+      {!notAnchored && blockchain && (
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Status</dt>
+            <dd className="mt-1 flex flex-wrap items-center gap-2 font-semibold text-gray-800">
+              <Badge variant={proofBadgeVariant(status, blockchain.verified)}>
+                {blockchainStatusLabel(status)}
+              </Badge>
+              {verified && <span className="text-xs font-medium text-sage-700">Fingerprint verified</span>}
+            </dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Hash algorithm</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.hash_algorithm ?? '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Snapshot version</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.snapshot_version ?? '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Network</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.network ?? '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3 col-span-full">
+            <dt className="text-xs text-gray-400">Data hash (SHA-256)</dt>
+            <dd className="mt-1 font-mono text-xs text-gray-700 break-all">{blockchain.data_hash ?? '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3 col-span-full">
+            <dt className="text-xs text-gray-400">Contract address</dt>
+            <dd className="mt-1 font-mono text-xs text-gray-700 break-all">
+              {blockchain.contract_address ? (
+                contractUrl
+                  ? <a href={contractUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-honey-700 underline">{blockchain.contract_address}<ExternalLink size={12} /></a>
+                  : blockchain.contract_address
+              ) : '—'}
+            </dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3 col-span-full">
+            <dt className="text-xs text-gray-400">Transaction hash</dt>
+            <dd className="mt-1 font-mono text-xs text-gray-700 break-all">
+              {blockchain.transaction_hash ? (
+                txUrl
+                  ? <a href={txUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-honey-700 underline">{blockchain.transaction_hash}<ExternalLink size={12} /></a>
+                  : blockchain.transaction_hash
+              ) : 'Not submitted yet'}
+            </dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Block number</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.block_number ?? '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Confirmations</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.confirmations ?? '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Submitted at</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.submitted_at ? formatDateTime(blockchain.submitted_at) : '—'}</dd>
+          </div>
+          <div className="rounded-xl bg-gray-50 p-3">
+            <dt className="text-xs text-gray-400">Verified at</dt>
+            <dd className="mt-1 font-semibold text-gray-800">{blockchain.verified_at ? formatDateTime(blockchain.verified_at) : '—'}</dd>
+          </div>
+        </dl>
+      )}
     </div>
   )
 }
@@ -290,7 +440,7 @@ export default function BatchDetailPage() {
         badge={
           <div className="flex items-center gap-2">
             {batch.is_sample && <SampleDataBadge />}
-            <Badge variant={batch.blockchain_status.toLowerCase() === 'verified' ? 'verified' : 'warning'}>
+            <Badge variant={batch.blockchain_status.toLowerCase() === 'confirmed' ? 'verified' : 'default'}>
               {statusLabel(batch.status)}
             </Badge>
           </div>
@@ -349,7 +499,7 @@ export default function BatchDetailPage() {
         {tab === 'journey' && <JourneyPanel events={batch.events ?? []} />}
         {tab === 'harvests' && <HarvestsPanel harvests={batch.harvests ?? []} />}
         {tab === 'quality' && <QualityPanel quality={batch.quality} />}
-        {tab === 'blockchain' && <BlockchainPanel blockchain={batch.blockchain} />}
+        {tab === 'blockchain' && <BlockchainPanel batch={batch} isSample={batch.is_sample} />}
         {tab === 'qr' && <QRPanel status={batch.qr_status} batchCode={batch.batch_code} />}
       </Card>
     </div>

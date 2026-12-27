@@ -41,6 +41,10 @@ honeychain/dist/
 honeychain/node_modules/
 honeychain-server/target/
 harvest-simulation-web/node_modules/
+contracts/node_modules/
+contracts/artifacts/
+contracts/cache/
+contracts/typechain-types/
 
 # OS / IDE
 .idea/

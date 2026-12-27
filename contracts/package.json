@@ -1,0 +1,15 @@
+{
+  "name": "honeychain-contracts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HoneyBatchRegistry smart contract for Polygon Amoy anchoring",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "deploy:amoy": "hardhat run scripts/deploy.js --network amoy"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.17"
+  }
+}

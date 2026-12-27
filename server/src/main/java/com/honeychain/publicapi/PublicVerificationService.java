@@ -2,10 +2,11 @@ package com.honeychain.publicapi;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import com.honeychain.batch.BatchSnapshotService;
+import com.honeychain.batch.BlockchainProofEvaluator;
 import com.honeychain.cache.CacheService;
-import com.honeychain.common.DeviceAuthService;
 import com.honeychain.publicapi.PublicDtos.PublicBatch;
+import com.honeychain.publicapi.PublicDtos.PublicBlockchain;
 import com.honeychain.publicapi.PublicDtos.PublicEvent;
 import com.honeychain.publicapi.PublicDtos.PublicOrigin;
 import java.math.BigDecimal;
@@ -56,28 +57,39 @@ public class PublicVerificationService {
             """;
 
     static final String BLOCKCHAIN_SQL = """
-            SELECT br.data_hash, br.snapshot_json::text AS snapshot_json, ba.status
+            SELECT br.data_hash, br.hash_algorithm, br.snapshot_version,
+                   br.snapshot_json::text AS snapshot_json,
+                   ba.status AS anchor_status, ba.network, ba.contract_address, ba.transaction_hash,
+                   ba.block_number, ba.confirmation_count, ba.verified_at, ba.error_message,
+                   o.status AS outbox_status, o.last_error AS outbox_last_error
             FROM public.blockchain_records br
-            LEFT JOIN public.blockchain_anchors ba ON ba.blockchain_record_id = br.id
+            LEFT JOIN LATERAL (
+                SELECT a.*
+                FROM public.blockchain_anchors a
+                WHERE a.blockchain_record_id = br.id
+                ORDER BY a.created_at DESC, a.id DESC
+                LIMIT 1
+            ) ba ON TRUE
+            LEFT JOIN public.blockchain_outbox o ON o.blockchain_record_id = br.id
             WHERE br.batch_id = :batchId
-            ORDER BY br.snapshot_version DESC, br.created_at DESC, ba.created_at DESC NULLS LAST
+            ORDER BY br.snapshot_version DESC, br.created_at DESC
             LIMIT 1
             """;
 
     private static final Duration VERIFY_TTL = Duration.ofSeconds(30);
 
     private final JdbcClient jdbc;
-    private final ObjectMapper canonical;
+    private final BatchSnapshotService snapshots;
     private final CacheService cache;
 
     public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper) {
-        this(jdbc, mapper, CacheService.disabled());
+        this(jdbc, mapper, CacheService.disabled(), new BatchSnapshotService(jdbc, mapper));
     }
 
     @Autowired
-    public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache) {
+    public PublicVerificationService(JdbcClient jdbc, ObjectMapper mapper, CacheService cache, BatchSnapshotService snapshots) {
         this.jdbc = jdbc;
-        this.canonical = mapper.copy().enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+        this.snapshots = snapshots;
         this.cache = cache;
     }
 
@@ -106,6 +118,7 @@ public class PublicVerificationService {
                         instant(rs, "occurred_at")
                 )).list();
 
+        PublicBlockchain proof = loadBlockchain(batchId);
         return new PublicBatch(
                 (String) batch.get("batch_code"),
                 (UUID) batch.get("public_id"),
@@ -118,39 +131,56 @@ public class PublicVerificationService {
                         (String) originRow.get("location")
                 ),
                 events,
-                blockchainStatus(batchId),
-                Boolean.TRUE.equals(batch.get("is_sample"))
+                proof.status(),
+                Boolean.TRUE.equals(batch.get("is_sample")),
+                proof
         );
     }
 
     String blockchainStatus(UUID batchId) {
-        return jdbc.sql(BLOCKCHAIN_SQL)
-                .param("batchId", batchId)
-                .query((rs, rowNum) -> statusFromRecord(rs.getString("status"), rs.getString("data_hash"), rs.getString("snapshot_json")))
-                .list().stream().findFirst()
-                .orElse("not_anchored");
+        return loadBlockchain(batchId).status();
     }
 
-    String statusFromRecord(String anchorStatus, String dataHash, String snapshotJson) {
-        if (anchorStatus == null || anchorStatus.isBlank()) {
-            return "not_anchored";
-        }
-        if ("confirmed".equals(anchorStatus) && dataHash != null && dataHash.equals(recomputeHash(snapshotJson))) {
-            return "confirmed";
-        }
-        return anchorStatus;
+    private PublicBlockchain loadBlockchain(UUID batchId) {
+        return jdbc.sql(BLOCKCHAIN_SQL)
+                .param("batchId", batchId)
+                .query((rs, rowNum) -> {
+                    String dataHash = rs.getString("data_hash");
+                    String storedSnapshotHash = snapshots.hashStored(rs.getString("snapshot_json"));
+                    String anchorStatus = rs.getString("anchor_status");
+                    Instant verifiedAt = instant(rs, "verified_at");
+                    String currentSnapshotHash = null;
+                    if ("confirmed".equalsIgnoreCase(anchorStatus)
+                            && dataHash != null
+                            && dataHash.equals(storedSnapshotHash)
+                            && verifiedAt != null) {
+                        currentSnapshotHash = snapshots.build(batchId).dataHash();
+                    }
+                    BlockchainProofEvaluator.ProofResult proof = BlockchainProofEvaluator.evaluate(
+                            true, dataHash, storedSnapshotHash, currentSnapshotHash,
+                            anchorStatus, verifiedAt, rs.getString("error_message"),
+                            rs.getString("outbox_status"), rs.getString("outbox_last_error"));
+                    return new PublicBlockchain(
+                            proof.status(),
+                            dataHash,
+                            rs.getString("hash_algorithm"),
+                            (Integer) rs.getObject("snapshot_version"),
+                            proof.verified(),
+                            rs.getString("network"),
+                            rs.getString("contract_address"),
+                            rs.getString("transaction_hash"),
+                            rs.getObject("block_number") == null ? null : rs.getLong("block_number"),
+                            rs.getObject("confirmation_count") == null ? null : rs.getInt("confirmation_count"),
+                            verifiedAt,
+                            proof.reason()
+                    );
+                }).list().stream().findFirst()
+                .orElse(new PublicBlockchain("not_anchored", null, null, null, false,
+                        null, null, null, null, null, null, null));
     }
 
     String recomputeHash(String snapshotJson) {
-        if (snapshotJson == null) {
-            return null;
-        }
-        try {
-            Object parsed = canonical.readValue(snapshotJson, Object.class);
-            return DeviceAuthService.sha256Hex(canonical.writeValueAsString(parsed));
-        } catch (Exception e) {
-            return null;
-        }
+        return snapshots.hashStored(snapshotJson);
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

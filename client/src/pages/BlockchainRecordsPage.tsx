@@ -11,9 +11,20 @@ import { formatDate, formatWeight, formatOrDash } from '@/lib/utils'
 function statusVariant(status: string): 'verified' | 'warning' | 'critical' | 'default' {
   const normalized = status.toLowerCase()
   if (normalized === 'verified' || normalized === 'confirmed') return 'verified'
-  if (normalized === 'failed') return 'critical'
+  if (normalized === 'failed' || normalized === 'mismatch' || normalized === 'verification_failed') return 'critical'
   if (normalized === 'pending' || normalized === 'submitted') return 'warning'
   return 'default'
+}
+
+function statusLabel(status: string): string {
+  const normalized = (status || 'not_anchored').toLowerCase()
+  if (normalized === 'not_anchored') return 'not anchored'
+  if (normalized === 'pending') return 'queued'
+  if (normalized === 'submitted') return 'awaiting confirmations'
+  if (normalized === 'confirmed') return 'confirmed'
+  if (normalized === 'mismatch') return 'verification mismatch'
+  if (normalized === 'verification_failed') return 'verification failed'
+  return normalized.replace(/_/g, ' ')
 }
 
 export default function BlockchainRecordsPage() {
@@ -25,7 +36,7 @@ export default function BlockchainRecordsPage() {
       const status = (batch.blockchain_status ?? 'not_anchored').toLowerCase()
       if (status === 'verified' || status === 'confirmed') result.verified += 1
       else if (status === 'pending' || status === 'submitted') result.pending += 1
-      else if (status === 'failed') result.failed += 1
+      else if (status === 'failed' || status === 'mismatch' || status === 'verification_failed') result.failed += 1
       else result.notAnchored += 1
     }
     return result
@@ -96,7 +107,7 @@ export default function BlockchainRecordsPage() {
                     <td className="px-5 py-3 text-gray-600">{batch.harvest_date ? formatDate(batch.harvest_date) : '—'}</td>
                     <td className="px-5 py-3">
                       <Badge variant={statusVariant(batch.blockchain_status)}>
-                        {(batch.blockchain_status ?? 'not_anchored').replace(/_/g, ' ')}
+                        {statusLabel(batch.blockchain_status)}
                       </Badge>
                     </td>
                   </tr>

@@ -9,10 +9,10 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +34,7 @@ class BlockchainServiceTest {
 
     private final UUID batchId = UUID.fromString("33333333-3333-4333-8333-333333333333");
     private final UUID recordId = UUID.fromString("44444444-4444-4444-8444-444444444444");
+    private final UUID hiveId = UUID.fromString("55555555-5555-4555-8555-555555555555");
     private final String uid = "11111111-1111-4111-8111-111111111111";
 
     @Mock
@@ -43,6 +44,8 @@ class BlockchainServiceTest {
     private final List<String> sqls = new ArrayList<>();
     private final Map<String, Object> params = new LinkedHashMap<>();
     private boolean ownedBatch = true;
+    private String batchCode = "HNY-001";
+    private List<Map<String, Object>> latestRows = List.of();
 
     @BeforeEach
     void setUp() {
@@ -68,6 +71,21 @@ class BlockchainServiceTest {
     }
 
     @Test
+    void createRecordRejectsSampleBatches() {
+        batchCode = "HNY-SAMPLE-001";
+
+        assertThatThrownBy(() -> service.createRecord(batchId, uid))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    ResponseStatusException ex = (ResponseStatusException) error;
+                    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(ex.getReason()).contains("Sample batches");
+                });
+
+        assertThat(sqls).hasSize(1);
+    }
+
+    @Test
     void createRecordCreatesHashAndOutboxForOwnedBatch() {
         ownedBatch = true;
 
@@ -75,9 +93,57 @@ class BlockchainServiceTest {
 
         assertThat(result.get("blockchain_record_id")).isEqualTo(recordId);
         assertThat(result.get("snapshot_version")).isEqualTo(1);
-        assertThat(result.get("data_hash")).asString().hasSize(64);
+        assertThat(result.get("status")).isEqualTo("queued");
+        assertThat(result.get("data_hash")).asString().matches("^[0-9a-f]{64}$");
         assertThat(sqls.get(0)).contains(OWNER_FILTER).contains("FOR UPDATE OF b");
+        assertThat(sqls).anySatisfy(sql -> assertThat(sql).contains("INSERT INTO public.blockchain_records"));
+        assertThat(sqls).anySatisfy(sql -> assertThat(sql).contains("INSERT INTO public.blockchain_outbox"));
         verify(jdbc, never()).sql("SELECT * FROM public.honey_batches WHERE id = :b FOR UPDATE");
+    }
+
+    @Test
+    void createRecordIsIdempotentWhileUnchangedAndInFlight() {
+        Map<String, Object> first = service.createRecord(batchId, uid);
+        String hash = (String) first.get("data_hash");
+
+        sqls.clear();
+        Map<String, Object> latest = new LinkedHashMap<>();
+        latest.put("id", recordId);
+        latest.put("data_hash", hash);
+        latest.put("snapshot_version", 1);
+        latest.put("outbox_status", "submitted");
+        latest.put("anchor_status", null);
+        latestRows = List.of(latest);
+
+        Map<String, Object> second = service.createRecord(batchId, uid);
+
+        assertThat(second.get("blockchain_record_id")).isEqualTo(recordId);
+        assertThat(second.get("snapshot_version")).isEqualTo(1);
+        assertThat(second.get("status")).isEqualTo("existing");
+        assertThat(sqls).noneSatisfy(sql -> assertThat(sql).contains("INSERT INTO public.blockchain_records"));
+        assertThat(sqls).noneSatisfy(sql -> assertThat(sql).contains("INSERT INTO public.blockchain_outbox"));
+    }
+
+    @Test
+    void createRecordRequeuesFailedOutboxForSameSnapshot() {
+        Map<String, Object> first = service.createRecord(batchId, uid);
+        String hash = (String) first.get("data_hash");
+
+        sqls.clear();
+        Map<String, Object> latest = new LinkedHashMap<>();
+        latest.put("id", recordId);
+        latest.put("data_hash", hash);
+        latest.put("snapshot_version", 1);
+        latest.put("outbox_status", "failed");
+        latest.put("anchor_status", "failed");
+        latestRows = List.of(latest);
+
+        Map<String, Object> second = service.createRecord(batchId, uid);
+
+        assertThat(second.get("status")).isEqualTo("queued");
+        assertThat(second.get("blockchain_record_id")).isEqualTo(recordId);
+        assertThat(sqls).anySatisfy(sql -> assertThat(sql).contains("UPDATE public.blockchain_outbox"));
+        assertThat(sqls).noneSatisfy(sql -> assertThat(sql).contains("INSERT INTO public.blockchain_records"));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -106,16 +172,31 @@ class BlockchainServiceTest {
     }
 
     private List<Map<String, Object>> rowsFor(String sql) {
-        if (sql.contains("FROM public.honey_batches b")) {
+        if (sql.contains("FOR UPDATE OF b")) {
             if (!ownedBatch) return List.of();
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("batch_code", "HNY-001");
+            row.put("batch_code", batchCode);
+            return List.of(row);
+        }
+        if (sql.contains("FROM public.honey_batches") && sql.contains("WHERE id = CAST(:b AS uuid)")) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("batch_code", batchCode);
             row.put("public_id", "PUB-001");
             row.put("total_quantity_kg", new BigDecimal("10.5"));
             row.put("status", "created");
             return List.of(row);
         }
-        if (sql.contains("FROM public.batch_harvests")) return List.of(Map.of("harvest_code", "H-1"));
+        if (sql.contains("FROM public.blockchain_records br")) {
+            return latestRows;
+        }
+        if (sql.contains("FROM public.batch_harvests")) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("harvest_code", "H-1");
+            row.put("harvest_date", LocalDate.parse("2026-11-20"));
+            row.put("hive_id", hiveId);
+            row.put("quantity_used_kg", new BigDecimal("2.5"));
+            return List.of(row);
+        }
         if (sql.contains("FROM public.batch_quality_screenings")) return List.of();
         if (sql.contains("FROM public.quality_tests")) return List.of();
         if (sql.contains("FROM public.processing_records")) return List.of();

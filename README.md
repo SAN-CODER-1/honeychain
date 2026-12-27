@@ -229,7 +229,14 @@ This dashboard shows only live harvest-goal data or an explicit empty state; ill
 - Rotate the database password that was previously committed in `application.yml`.
 - Enable RLS on all public tables.
 - Set `CORS_ALLOWED_ORIGINS` to your public frontend origin if calling the backend directly.
-- The blockchain outbox worker is included but disabled by default; enable it with `honeychain.blockchain.enabled=true`, `POLYGON_AMOY_RPC_URL`, `POLYGON_CONTRACT_ADDRESS`, and `POLYGON_SIGNER_PRIVATE_KEY`.
+- Blockchain anchoring is optional and disabled by default. The database migration is
+  `database/20261227_blockchain_anchoring_migration.sql`. Deploy `contracts/src/HoneyBatchRegistry.sol`
+  to Polygon Amoy (see `contracts/README.md`), then set `HONEYCHAIN_BLOCKCHAIN_ENABLED=true`,
+  `POLYGON_AMOY_RPC_URL`, `POLYGON_CONTRACT_ADDRESS`, and `POLYGON_SIGNER_PRIVATE_KEY` on the
+  backend only. The worker claims outbox jobs with `FOR UPDATE SKIP LOCKED`, retries transient
+  failures with backoff, waits for confirmations, and verifies the on-chain fingerprint before
+  marking an anchor `confirmed`. Without a deployed contract the UI honestly reports
+  "Not anchored" / "Queued for anchoring"; no transaction hash or verification is fabricated.
 - Use a reverse proxy (nginx/traefik) with TLS in front of the containers. Do not publish the backend
   port publicly; keep `RATE_LIMIT_TRUSTED_PROXIES` restricted to the exact proxy addresses.
 - Rate limiter tests cover per-IP, per-user, per-device, spoofed forwarding headers, Redis failure

@@ -18,7 +18,24 @@ public final class PublicDtos {
             PublicOrigin origin,
             List<PublicEvent> events,
             String blockchainStatus,
-            boolean isSample
+            boolean isSample,
+            PublicBlockchain blockchain
+    ) {}
+
+    /** Allowlisted public proof fields. Never includes internal errors or private data. */
+    public record PublicBlockchain(
+            String status,
+            String dataHash,
+            String hashAlgorithm,
+            Integer snapshotVersion,
+            boolean verified,
+            String network,
+            String contractAddress,
+            String transactionHash,
+            Long blockNumber,
+            Integer confirmations,
+            Instant verifiedAt,
+            String reason
     ) {}
 
     public record PublicOrigin(

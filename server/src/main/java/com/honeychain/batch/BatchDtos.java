@@ -53,7 +53,16 @@ public final class BatchDtos {
             String dataHash,
             String hashAlgorithm,
             Integer snapshotVersion,
-            boolean verified
+            boolean verified,
+            String network,
+            String contractAddress,
+            String transactionHash,
+            Long blockNumber,
+            Integer confirmations,
+            Instant submittedAt,
+            Instant verifiedAt,
+            String errorMessage,
+            String reason
     ) {}
 
     public record BatchDetail(

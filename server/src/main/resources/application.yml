@@ -38,6 +38,19 @@ honeychain:
     # Local development only: enables POST /api/dev/simulator/factory-devices so the dashboard
     # ESP32 simulator can seed a factory device without manual SQL. Never enable in production.
     enabled: ${DEVICE_SIMULATOR_ENABLED:false}
+  blockchain:
+    # Polygon Amoy anchoring worker. Disabled by default; keep signer secrets server-side.
+    enabled: ${HONEYCHAIN_BLOCKCHAIN_ENABLED:false}
+    rpc-url: ${POLYGON_AMOY_RPC_URL:https://rpc-amoy.polygon.technology}
+    contract-address: ${POLYGON_CONTRACT_ADDRESS:}
+    signer-private-key: ${POLYGON_SIGNER_PRIVATE_KEY:}
+    chain-id: ${POLYGON_CHAIN_ID:80002}
+    confirmations: ${POLYGON_CONFIRMATIONS:3}
+    max-attempts: ${POLYGON_MAX_ATTEMPTS:5}
+    retry-base-seconds: ${HONEYCHAIN_BLOCKCHAIN_RETRY_BASE_SECONDS:60}
+    receipt-timeout-seconds: ${HONEYCHAIN_BLOCKCHAIN_RECEIPT_TIMEOUT_SECONDS:1800}
+    poll-ms: ${HONEYCHAIN_BLOCKCHAIN_POLL_MS:30000}
+    network: ${POLYGON_NETWORK_NAME:Polygon Amoy Testnet}
   cache:
     # Redis read-through cache with automatic DB fallback when Redis is unavailable.
     enabled: ${CACHE_ENABLED:true}

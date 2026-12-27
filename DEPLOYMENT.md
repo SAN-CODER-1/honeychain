@@ -50,7 +50,10 @@ npm run dev
 - Set `CORS_ALLOWED_ORIGINS` to your public frontend origin if calling the backend directly.
 - Rotate the database password that was previously committed in `application.yml`.
 - Enable RLS on all public tables (see server README).
-- The blockchain outbox worker is not included; implement separately if needed.
+- Blockchain anchoring: apply `database/20261227_blockchain_anchoring_migration.sql`, deploy
+  `contracts/src/HoneyBatchRegistry.sol` to Polygon Amoy (`cd contracts && npm install && npm run deploy:amoy`),
+  then enable the included outbox worker with `HONEYCHAIN_BLOCKCHAIN_ENABLED=true` and the
+  `POLYGON_*` variables. It stays disabled by default and never runs with a missing contract/signer.
 - Use a reverse proxy (nginx/traefik) with TLS in front of the containers.
 ## CI/CD (GitHub Actions)
 Workflow: .github/workflows/ci.yml

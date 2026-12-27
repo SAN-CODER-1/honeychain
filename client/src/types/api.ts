@@ -234,6 +234,22 @@ export interface BatchBlockchainDto {
   hash_algorithm: string | null
   snapshot_version: string | number | null
   verified: boolean
+  network?: string | null
+  contract_address?: string | null
+  transaction_hash?: string | null
+  block_number?: number | null
+  confirmations?: number | null
+  submitted_at?: string | null
+  verified_at?: string | null
+  error_message?: string | null
+  reason?: string | null
+}
+
+export interface CreateBlockchainRecordResponse {
+  blockchain_record_id: string
+  data_hash: string
+  snapshot_version: number
+  status: 'queued' | 'existing' | string
 }
 
 export interface BatchDetailDto extends BatchSummaryDto {
@@ -256,6 +272,21 @@ export interface PublicVerificationEventDto {
   occurred_at: string
 }
 
+export interface PublicBlockchainDto {
+  status: string
+  data_hash: string | null
+  hash_algorithm: string | null
+  snapshot_version: number | null
+  verified: boolean
+  network: string | null
+  contract_address: string | null
+  transaction_hash: string | null
+  block_number: number | null
+  confirmations: number | null
+  verified_at: string | null
+  reason: string | null
+}
+
 export interface PublicVerificationDto {
   batch_code: string
   public_id: string
@@ -266,6 +297,7 @@ export interface PublicVerificationDto {
   events: PublicVerificationEventDto[]
   blockchain_status: string
   is_sample: boolean
+  blockchain?: PublicBlockchainDto | null
 }
 
 // ─── Harvest goals (estimated accumulation, not harvested quantity) ──────────

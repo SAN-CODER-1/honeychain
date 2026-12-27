@@ -13,6 +13,7 @@ import type {
   HiveOpeningDto, HiveOpeningsResponse, HiveSummaryDto, ReadingSource,
   HiveObservationDto, HiveObservationsResponse,
   BatchSummaryDto, BatchesResponse, BatchDetailDto, PublicVerificationDto,
+  CreateBlockchainRecordResponse,
   HarvestGoalProgressResponse, HarvestGoalUpsertRequest, HarvestBaselineResetRequest,
   StartHarvestResponse, HarvestSessionResponse, HarvestConfirmationResponse,
   HiveWeightStateDto, ApiariesResponse, CreateHiveRequest,
@@ -369,12 +370,19 @@ export function useBatches() {
   }
 }
 
-export function useBatchDetail(batchId?: string) {
+export function useBatchDetail(batchId?: string, options?: { refreshMs?: number }) {
   const valid = Boolean(batchId && isUuid(batchId))
+  const refreshMs = options?.refreshMs ?? 0
   const query = useQuery({
     queryKey: queryKeys.batch(batchId),
     enabled: valid,
-    staleTime: 30_000,
+    staleTime: refreshMs > 0 ? 5_000 : 30_000,
+    refetchInterval: query => {
+      if (!valid) return false
+      if (refreshMs > 0) return refreshMs
+      const status = (query.state.data?.blockchain?.status ?? '').toLowerCase()
+      return status === 'pending' || status === 'submitted' ? 10_000 : false
+    },
     queryFn: async (): Promise<BatchDetailDto> => {
       const response = await apiClient.get<BatchDetailDto>(
         `/api/batches/${encodeURIComponent(batchId!)}`,
@@ -399,6 +407,17 @@ export function useBatchDetail(batchId?: string) {
       ? apiClient.errorMessage(query.error)
       : (!valid && batchId ? 'Invalid batch ID.' : null),
   }
+}
+
+/** Queues a fresh hash snapshot of the batch for trusted blockchain anchoring. */
+export function createBlockchainRecord(batchId: string) {
+  return apiClient.post<CreateBlockchainRecordResponse>(
+    `/api/batches/${encodeURIComponent(batchId)}/blockchain-records`, {},
+  ).then(result => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.batch(batchId) })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.batches() })
+    return result
+  })
 }
 
 /** Public verification reads only approved fields from an unauthenticated route. */
