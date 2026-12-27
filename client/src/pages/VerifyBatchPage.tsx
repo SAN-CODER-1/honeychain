@@ -70,7 +70,7 @@ export default function VerifyBatchPage() {
   const proof = verification.blockchain ?? null
   const chainStatus = (proof?.status ?? verification.blockchain_status ?? '').toLowerCase()
   const notAnchored = !chainStatus || chainStatus === 'not_anchored'
-  const verified = chainStatus === 'confirmed' && (proof ? proof.verified : true)
+  const verified = chainStatus === 'confirmed' && proof?.verified === true
   const failed = chainStatus === 'failed' || chainStatus === 'mismatch' || chainStatus === 'verification_failed'
   const base = explorerBase(proof?.network)
   const txUrl = base && proof?.transaction_hash ? `${base}/tx/${proof.transaction_hash}` : null

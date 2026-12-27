@@ -67,6 +67,10 @@ export default function HarvestSessionPage() {
 
   const awaitFinalWeight = session.status === 'started' || session.status === 'weight_detected'
   const awaitConfirmation = session.status === 'awaiting_confirmation'
+  const quantityValue = quantity.trim() === ''
+    ? (session.estimated_harvest_kg ?? null)
+    : Number(quantity)
+  const quantityValid = quantityValue !== null && Number.isFinite(quantityValue) && quantityValue > 0
 
   return (
     <div className="space-y-6">
@@ -181,7 +185,8 @@ export default function HarvestSessionPage() {
                 type="number"
                 min="0.001"
                 step="any"
-                value={quantity || (session.estimated_harvest_kg ? String(session.estimated_harvest_kg) : '')}
+                value={quantity}
+                placeholder={session.estimated_harvest_kg != null ? String(session.estimated_harvest_kg) : 'e.g. 4.5'}
                 onChange={event => setQuantity(event.target.value)}
                 aria-label="Actual honey collected in kilograms"
               />
@@ -198,11 +203,11 @@ export default function HarvestSessionPage() {
           </div>
           <div className="flex flex-wrap gap-2 mt-4">
             <Button
-              disabled={busy}
+              disabled={busy || !quantityValid}
               onClick={() => void run(
                 () => confirmHarvestSession(
                   sessionId,
-                  Number(quantity || session.estimated_harvest_kg),
+                  quantityValue as number,
                   reason.trim() || null,
                 ),
                 value => setResult(value as { harvest_id: string; batch_id: string }),
